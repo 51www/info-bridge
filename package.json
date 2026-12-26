@@ -6,7 +6,8 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "db:migrate-local": "node scripts/migrate-local-to-turso.mjs"
   },
   "keywords": [
     "agent",
@@ -16,7 +17,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "better-sqlite3": "^13.2.0",
+    "@libsql/client": "^0.18.0",
     "ejs": "^7.0.2",
     "express": "^5.3.0",
     "marked": "^18.4.4",

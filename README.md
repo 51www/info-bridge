@@ -1,6 +1,6 @@
 # Info Bridge
 
-多 Agent 平台之间的**信息交互 + 文件交换**服务。Node.js（Express）+ SQLite 单文件数据库，自带服务端渲染管理后台和 JSON 接口。
+多 Agent 平台之间的**信息交互 + 文件交换**服务。Node.js（Express）+ Turso（libSQL，兼容本地 SQLite 文件）数据库，自带服务端渲染管理后台和 JSON 接口。
 
 - 管理后台 4 个页面：**消息管理 / 文件管理 / API Key 管理 / 账号管理**
 - 开放接口：**消息 CRUD**、**文件 CRUD**（支持上传文件自动生成下载链接，也支持只登记外部链接）
@@ -27,15 +27,19 @@ npm start
 | `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
 | `ADMIN_PASSWORD` | `admin123456` | 首次启动创建的管理员密码 |
 | `SESSION_SECRET` | 首次启动自动生成并存库 | 会话 Cookie 签名密钥 |
-| `DATA_DIR` | `./data` | 数据库与上传文件存放目录 |
+| `DATA_DIR` | `./data` | 上传文件存放目录；未配置 Turso 时也用它存本地 SQLite 文件 |
+| `TURSO_DATABASE_URL` | 空 | Turso 地址（`libsql://...`）。配置后数据库连 Turso；不配则回落到本地文件 `DATA_DIR/info-bridge.db` |
+| `TURSO_AUTH_TOKEN` | 空 | Turso 访问 Token（与 `TURSO_DATABASE_URL` 配套） |
 | `MAX_UPLOAD_MB` | `200` | 单文件上传大小上限（MB） |
+
+> 项目根目录下有 `.env` 时启动会自动读取（已可被真实环境变量覆盖，`.env` 已 gitignore，不要提交）。本地开发也可以 `IB_NO_ENV=1 DATA_DIR=./tmp-data npm start` 强制用本地文件数据库。
 
 ## 页面说明
 
 | 页面 | 路径 | 说明 |
 | --- | --- | --- |
 | 消息管理 | `/messages` | 顶部 4 个概览卡（总数 / 待处理 / 处理中 / 已完成）；列表列：ID、来源、标题、消息内容、状态、备注、创建时间、更新时间。支持关键词搜索（输入即查）、按状态/来源筛选、重置筛选、新建、右侧滑出详情、编辑、删除、分页 |
-| 文件管理 | `/files` | 顶部 4 个概览卡（文件总数 / 上传文件 / 外部链接 / 占用空间）；列表列：ID、来源、标题、大小、链接、创建时间、更新时间。支持上传文件（自动生成下载链接）、登记外部链接、按来源筛选、复制链接、编辑/替换文件、删除 |
+| 文件管理 | `/files` | 顶部 4 个概览卡（文件总数 / 上传文件 / 外部链接 / 占用空间）；列表列：勾选、ID、来源、标题、大小、链接、创建时间、更新时间。支持上传文件（自动生成下载链接）、登记外部链接、按来源筛选、复制链接、编辑/替换文件、删除；**勾选文件（可全选当前页）→「批量导出」打包成 zip 下载**（外部链接不打包，汇总在 zip 内的 `导出清单.txt`） |
 | API Key 管理 | `/apikeys` | 顶部调用方式提示；创建、重命名、启用/停用、删除。完整 Key 只在创建时展示一次，数据库只存哈希 |
 | 账号管理 | `/account` | 单管理员账号：修改用户名、修改密码（需验证当前密码） |
 
@@ -121,6 +125,7 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `POST` | `/api/files` | 新建。`multipart/form-data`（`file` 文件 + 可选 `title`、`source`）上传文件；或 `application/json`（`title` + `url` [+ `source`、`size`]）登记外部链接 |
 | `PUT` / `PATCH` | `/api/files/:id` | 更新。JSON 改 `title`/`source`/`url`/`size`；或 `multipart/form-data` 传 `file` 替换文件本体（旧文件会被删除）；支持只传要改的字段 |
 | `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件 |
+| `GET` | `/api/files/export?ids=1,2,3` | 批量导出：选中的文件打包成 zip 下载（已上传文件放本体，外部链接写进 zip 内的 `导出清单.txt`） |
 
 ```bash
 # 上传文件（自动生成下载链接）
@@ -168,28 +173,36 @@ info-bridge/
 ├── README.md
 ├── .env.example
 ├── data/                     # 运行时生成（已 gitignore）
-│   ├── info-bridge.db        # SQLite 数据库
-│   └── uploads/              # 上传的文件本体
+│   ├── uploads/              # 上传的文件本体（本地磁盘）
+│   └── info-bridge.db        # 未配置 Turso 时的本地 SQLite 文件
+├── scripts/
+│   └── migrate-local-to-turso.mjs  # 把本地 SQLite 数据迁移到 Turso
 └── src/
     ├── server.js             # 入口：中间件、静态资源、下载路由、错误处理
-    ├── db.js                 # SQLite 初始化与表结构
+    ├── env.js                # 自动加载 .env
+    ├── db.js                 # @libsql/client 封装（Turso / 本地文件）+ 表结构
     ├── auth.js               # 密码哈希、会话令牌、API Key 生成/校验
+    ├── zip.js                # 极简 ZIP 打包（批量导出用，无第三方依赖）
     ├── routes/
     │   ├── api.js            # 全部 JSON 接口 + 鉴权中间件
-    │   └── pages.js          # 登录/退出与 4 个页面路由
-    ├── views/                # EJS 模板（登录页 + 4 个页面 + 公共头尾）
+    │   └── pages.js          # 登录/退出、4 个页面与 /docs 路由
+    ├── views/                # EJS 模板（登录页 + 4 个页面 + 文档页 + 公共头尾）
     └── public/               # style.css / app.js / favicon.svg
 ```
 
-## 数据与备份
+## 数据库（Turso）与数据备份
 
-- 所有数据都在 `DATA_DIR` 目录（默认 `data/`）：`info-bridge.db`（SQLite，WAL 模式，同目录可能有 `-wal`/`-shm` 文件）和 `uploads/`（已上传文件）。
+- **数据库**：配置 `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` 后，消息、文件记录、API Key、管理员账号、会话密钥全部存在 Turso（libSQL）；不配置则用本地文件 `DATA_DIR/info-bridge.db`。启动日志会打印当前连的是哪一种，并按需自动建表/迁移旧列。
+- **上传文件**：仍保存在服务本机 `DATA_DIR/uploads/`（Turso 只存数据库，不存文件本体）。
+- **把本地数据迁到 Turso**：`npm run db:migrate-local`（脚本 `scripts/migrate-local-to-turso.mjs`，读 `data/info-bridge.db`，写 Turso；表：users / api_keys / messages / files，保留原 ID，目标库已有业务数据时需加 `-- --overwrite`）。
+- 原「所有数据都在 `DATA_DIR`」的说法已过时：
+  - Turso 模式：数据库在云端（重新部署不丢），`uploads/` 在本机（重新部署会丢，需持久盘或靠备份恢复还原）。
 - **网页端备份 / 恢复（推荐）**：登录后台 → 账号管理 → 「数据备份与恢复」
   - 「下载备份文件」：导出单个 `info-bridge-backup-YYYYMMDDHHmm.json`，含管理员账号、API Key、消息、文件记录及已上传文件全部内容；
   - 「选择备份文件恢复」：上传该 JSON，整表替换当前数据并还原 `uploads/`（保留原 ID，原下载链接继续有效）；恢复不可撤销，会覆盖当前全部数据。
   - 对应接口（仅后台会话可用）：`GET /api/backup`、`POST /api/restore`（multipart 字段名 `file`）。
-- 手工备份：在线用 `sqlite3 data/info-bridge.db ".backup backup.db"` 并同步 `uploads/`；停服后整目录拷贝亦可。
-- 重置：停服删除 `data/` 目录即可，下次启动会重新创建默认管理员。
+- 手工备份：`GET /api/backup` 下载的 JSON 已包含全部表 + 上传文件内容，无需额外拷贝数据库文件。
+- 重置：清空 Turso 各表（或删除本地 `data/`）即可，下次启动会重新创建默认管理员。
 
 ## 部署提示
 
@@ -197,6 +210,8 @@ info-bridge/
 - 必须修改默认密码 `admin123456`。
 - 提供给 Agent 的 Key 按用途分开发放，泄露后直接「停用」或「删除」即可失效。
 - 服务默认监听 `0.0.0.0`，只想本机访问可用 `HOST=127.0.0.1 npm start`。
-- **数据持久化**：数据保存在服务本机文件系统的 `DATA_DIR` 里。若部署平台每次发布都会重建文件系统（Trae 站点托管这类容器/站点平台即如此），`data/` 会被清空，表现为「每次部署数据都没了」。两种应对办法：
-  1. 平台支持挂载持久目录或设置环境变量时，把 `DATA_DIR` 指向持久目录（如 `/data/info-bridge`），数据就不随部署丢失；
-  2. 平台不支持持久目录时：部署前先在后台「账号管理 → 下载备份文件」，部署完成后重新部署好再「选择备份文件恢复」，即可找回全部数据（新部署默认管理员仍为 `admin / admin123456`，恢复后变回备份里的账号密码）。
+- **数据持久化（Turso 模式）**：数据库（消息、文件记录、API Key、管理员账号）在 Turso 云端，重新部署不丢；部署平台上设置好 `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` 两个环境变量即可。
+- **上传文件仍在本地磁盘**：`DATA_DIR/uploads/` 不会随 Turso 同步，部署平台若每次发布重建文件系统（Trae 站点托管这类），上传文件本体和下载链接会丢。应对办法：
+  1. 平台支持挂载持久目录时，把 `DATA_DIR` 指向持久目录（如 `/data/info-bridge`）；
+  2. 或者部署前在后台「账号管理 → 下载备份文件」，部署后「选择备份文件恢复」（会把 `uploads/` 一起还原，数据库按备份覆盖）。
+  3. 另外 `GET /api/files/export?ids=...` 可把指定文件打包成 zip 导出。

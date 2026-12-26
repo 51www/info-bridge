@@ -2,16 +2,16 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { marked } from 'marked';
-import db, { ROOT_DIR } from '../db.js';
+import { ROOT_DIR, get } from '../db.js';
 import { verifyPassword, createSessionToken, verifySessionToken } from '../auth.js';
 import { SESSION_COOKIE } from './api.js';
 
 const router = express.Router();
 
-function currentUser(req) {
+async function currentUser(req) {
   const session = verifySessionToken(req.cookies?.[SESSION_COOKIE]);
   if (!session) return null;
-  return db.prepare('SELECT id, username FROM users WHERE id = ?').get(session.uid) || null;
+  return (await get('SELECT id, username FROM users WHERE id = ?', [session.uid])) || null;
 }
 
 function setSessionCookie(res, token) {
@@ -23,22 +23,26 @@ function setSessionCookie(res, token) {
   });
 }
 
-function requirePage(req, res, next) {
-  const user = currentUser(req);
-  if (!user) return res.redirect('/login');
-  req.user = user;
-  next();
+async function requirePage(req, res, next) {
+  try {
+    const user = await currentUser(req);
+    if (!user) return res.redirect('/login');
+    req.user = user;
+    next();
+  } catch (e) {
+    next(e);
+  }
 }
 
-router.get('/login', (req, res) => {
-  if (currentUser(req)) return res.redirect('/messages');
+router.get('/login', async (req, res) => {
+  if (await currentUser(req)) return res.redirect('/messages');
   res.render('login', { error: null, username: '' });
 });
 
-router.post('/login', express.urlencoded({ extended: false }), (req, res) => {
+router.post('/login', express.urlencoded({ extended: false }), async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
-  const user = db.prepare('SELECT * FROM users WHERE id = 1').get();
+  const user = await get('SELECT * FROM users WHERE id = 1');
   if (!user || username !== user.username || !verifyPassword(password, user.password_hash)) {
     return res.status(401).render('login', { error: '用户名或密码不正确', username });
   }
@@ -69,7 +73,7 @@ for (const p of PAGES) {
 /* 接口文档页面：把 docs/API.md 渲染成页面，挂在 /docs（无需登录也能看） */
 router.get('/docs', async (req, res, next) => {
   try {
-    const user = currentUser(req);
+    const user = await currentUser(req);
     let md = fs.readFileSync(path.join(ROOT_DIR, 'docs', 'API.md'), 'utf8');
     // 去掉 markdown 的一级标题（页面头部单独渲染）与「目录」块（页面左侧自动生成目录）
     md = md.replace(/^# .*\r?\n+/, '');

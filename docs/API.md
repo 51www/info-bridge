@@ -265,6 +265,7 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `POST` | `/api/files` | 新建：上传文件（multipart）或登记外部链接（JSON），成功返回 `201` |
 | `PUT` / `PATCH` | `/api/files/:id` | 更新：JSON 改元信息，或 multipart 传 `file` 替换文件本体 |
 | `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件 |
+| `GET` | `/api/files/export` | 批量导出：把选中的文件打包成 zip 下载（`ids` 逗号分隔） |
 | `GET` | `/d/:name`（非 `/api` 前缀） | 下载上传的文件，**无需凭证** |
 
 列表查询参数：
@@ -386,6 +387,30 @@ curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
 
 - 上传的文件会同时删除服务器上的文件本体；外部链接只删记录。
 - 删除后通过该 `id` 查询或下载返回 `404 NOT_FOUND`。
+
+---
+
+### 4.8 批量导出（zip）
+
+`GET /api/files/export?ids=1,2,3`（后台会话或 API Key 均可）
+
+把选中的文件打包成一个 zip 直接下载：
+
+- **已上传的文件**：把文件本体放进 zip，命名为 `<ID>-<标题><扩展名>`（标题里的 `/ \ : * ? " < > |` 会替换成 `_`，重名自动加序号）
+- **外部链接**：不打包，写进 zip 里的 `导出清单.txt`
+- zip 里始终带一份 `导出清单.txt`：每条记录的 ID、标题、来源、大小、创建时间、链接和打包状态
+
+| 参数 | 说明 |
+| --- | --- |
+| `ids` | 必填，文件 ID 列表，英文逗号分隔（如 `1,2,3`），一次最多 500 个；重复 ID 自动去重 |
+
+响应：`200`，`Content-Type: application/zip`，`Content-Disposition: attachment; filename="info-bridge-files-YYYYMMDDHHmm.zip"`
+
+```bash
+curl -H "X-API-Key: ib_xxx" -o files.zip "http://localhost:3000/api/files/export?ids=1,2,3"
+```
+
+错误：未传 `ids` → `400`；ID 不合法 → `400`；所选 ID 均不存在 → `404 NOT_FOUND`。
 
 ---
 

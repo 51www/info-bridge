@@ -1326,3 +1326,19 @@ code {
   padding: 1px 5px;
   border-radius: 4px;
 }
+
+
+/* 文件管理 · 批量导出 */
+.toolbar-spacer { flex: 1 1 auto; }
+#btn-export-files { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#btn-export-files svg { width: 15px; height: 15px; }
+.table-files .col-check { width: 38px; text-align: center; }
+.table-files .col-check-cell { text-align: center; }
+.table-files input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.table-files tbody tr:has(input.row-check:checked) { background: var(--primary-soft); }

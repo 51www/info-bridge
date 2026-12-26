@@ -1,7 +1,8 @@
-import Database from 'better-sqlite3';
+import './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createClient } from '@libsql/client';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
@@ -10,20 +11,64 @@ export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-const db = new Database(path.join(DATA_DIR, 'info-bridge.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+/* ------------------------------------------------------------------
+   数据库：Turso（远端 libSQL）或本地 SQLite 文件
+   - 配置了 TURSO_DATABASE_URL（+ TURSO_AUTH_TOKEN）时连 Turso；
+   - 否则回落到本地文件 DATA_DIR/info-bridge.db（本地开发 / 测试用）。
+   ------------------------------------------------------------------ */
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
+const TURSO_URL = (process.env.TURSO_DATABASE_URL || '').trim();
+const TURSO_TOKEN = (process.env.TURSO_AUTH_TOKEN || '').trim();
+export const USING_TURSO = !!TURSO_URL;
+export const DB_TARGET = USING_TURSO ? TURSO_URL : `file:${path.join(DATA_DIR, 'info-bridge.db')}`;
+
+export const client = createClient(
+  USING_TURSO ? { url: TURSO_URL, authToken: TURSO_TOKEN } : { url: DB_TARGET }
+);
+
+/* ---------------- 查询辅助：把 libSQL 结果转成普通对象 ---------------- */
+
+function rowToObject(columns, row) {
+  if (!columns || !columns.length) return { ...row };
+  const o = {};
+  for (const c of columns) o[c] = row[c];
+  return o;
+}
+
+/** 查询多行：返回对象数组 */
+export async function all(sql, args = []) {
+  const rs = await client.execute({ sql, args });
+  return rs.rows.map((r) => rowToObject(rs.columns, r));
+}
+
+/** 查询单行：没有返回 null */
+export async function get(sql, args = []) {
+  const rs = await client.execute({ sql, args });
+  return rs.rows.length ? rowToObject(rs.columns, rs.rows[0]) : null;
+}
+
+/** 执行写语句：返回 { changes, lastInsertRowid } */
+export async function run(sql, args = []) {
+  const rs = await client.execute({ sql, args });
+  return { changes: Number(rs.rowsAffected || 0), lastInsertRowid: Number(rs.lastInsertRowid ?? 0) };
+}
+
+/** 事务批量执行（全部成功或全部回滚）；stmts: [{ sql, args? }] */
+export async function batch(stmts) {
+  return client.batch(stmts.map((s) => ({ sql: s.sql, args: s.args || [] })), 'write');
+}
+
+/* ---------------- 表结构 ---------------- */
+
+export const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS api_keys (
+  )`,
+  `CREATE TABLE IF NOT EXISTS api_keys (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     name         TEXT NOT NULL,
     key_prefix   TEXT NOT NULL,
@@ -31,9 +76,8 @@ db.exec(`
     enabled      INTEGER NOT NULL DEFAULT 1,
     last_used_at TEXT,
     created_at   TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS messages (
+  )`,
+  `CREATE TABLE IF NOT EXISTS messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     source     TEXT NOT NULL DEFAULT '',
     title      TEXT NOT NULL,
@@ -42,9 +86,8 @@ db.exec(`
     note       TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS files (
+  )`,
+  `CREATE TABLE IF NOT EXISTS files (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL,
     source      TEXT NOT NULL DEFAULT '',
@@ -53,21 +96,23 @@ db.exec(`
     stored_name TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS meta (
+  )`,
+  `CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
-  );
+  )`,
+  'CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source)',
+  'CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status)',
+];
 
-  CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source);
-  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);
-`);
-
-/* 旧库迁移：files 表补 source 列（来源） */
-const fileColumns = db.prepare('PRAGMA table_info(files)').all().map((c) => c.name);
-if (!fileColumns.includes('source')) {
-  db.exec("ALTER TABLE files ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+/** 初始化表结构 + 旧库迁移（服务启动时调用一次） */
+export async function initDb() {
+  for (const sql of SCHEMA_STATEMENTS) await client.execute(sql);
+  // 旧库迁移：files 表补 source 列（来源）
+  const cols = await all("SELECT name FROM pragma_table_info('files')");
+  if (!cols.some((c) => c.name === 'source')) {
+    await client.execute("ALTER TABLE files ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 /** 当前本地时间，格式 YYYY-MM-DD HH:mm:ss */
@@ -77,13 +122,13 @@ export function now() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-export function getMeta(key) {
-  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+export async function getMeta(key) {
+  const row = await get('SELECT value FROM meta WHERE key = ?', [key]);
   return row ? row.value : null;
 }
 
-export function setMeta(key, value) {
-  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+export async function setMeta(key, value) {
+  await run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
 }
 
-export default db;
+export default client;

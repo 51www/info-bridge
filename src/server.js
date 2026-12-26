@@ -1,7 +1,8 @@
+import './env.js';
 import express from 'express';
 import path from 'node:path';
-import { ROOT_DIR, UPLOAD_DIR } from './db.js';
-import { ensureAdmin } from './auth.js';
+import { ROOT_DIR, UPLOAD_DIR, initDb, USING_TURSO, DB_TARGET } from './db.js';
+import { initAuth } from './auth.js';
 import apiRouter from './routes/api.js';
 import pagesRouter from './routes/pages.js';
 
@@ -79,6 +80,8 @@ app.use((err, req, res, _next) => {
     status = 400;
     code = 'BAD_REQUEST';
     message = '请求格式不正确';
+  } else if (err?.code === 'ERR_HTTP_INVALID_STATUS_CODE') {
+    status = 500;
   }
 
   if (status >= 500) console.error(err);
@@ -88,8 +91,11 @@ app.use((err, req, res, _next) => {
   res.status(status).send(message);
 });
 
-ensureAdmin();
+/* 启动：初始化数据库表结构 + 认证（会话密钥、默认管理员）后再监听 */
+await initDb();
+await initAuth();
 
 app.listen(PORT, HOST, () => {
+  console.log(`[info-bridge] 数据库：${USING_TURSO ? 'Turso 远端（' + DB_TARGET + '）' : '本地文件（' + DB_TARGET + '）'}`);
   console.log(`[info-bridge] 服务已启动：http://localhost:${PORT}`);
 });

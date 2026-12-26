@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import db, { getMeta, setMeta, now } from './db.js';
+import { get, run, getMeta, setMeta, now } from './db.js';
 
 /* ---------- 密码哈希（scrypt） ---------- */
 
@@ -17,16 +17,24 @@ export function verifyPassword(password, stored) {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
-/* ---------- 会话签名密钥（首次启动自动生成并落库） ---------- */
+/* ---------- 会话签名密钥（首次启动自动生成并落库，进程内缓存） ---------- */
 
-function getSessionSecret() {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  let secret = getMeta('session_secret');
+let sessionSecret = process.env.SESSION_SECRET || null;
+
+async function loadSessionSecret() {
+  if (sessionSecret) return sessionSecret;
+  let secret = await getMeta('session_secret');
   if (!secret) {
     secret = crypto.randomBytes(32).toString('hex');
-    setMeta('session_secret', secret);
+    await setMeta('session_secret', secret);
   }
+  sessionSecret = secret;
   return secret;
+}
+
+function requireSecret() {
+  if (!sessionSecret) throw new Error('auth 未初始化：请先 await initAuth()');
+  return sessionSecret;
 }
 
 /* ---------- 会话令牌：base64url(payload).hmac ---------- */
@@ -35,14 +43,19 @@ const SESSION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 天
 
 export function createSessionToken(uid = 1) {
   const payload = Buffer.from(JSON.stringify({ uid, exp: Date.now() + SESSION_TTL_MS })).toString('base64url');
-  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', requireSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
 export function verifySessionToken(token) {
   if (!token || !token.includes('.')) return null;
   const [payload, sig] = token.split('.');
-  const expected = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  let expected;
+  try {
+    expected = crypto.createHmac('sha256', requireSecret()).update(payload).digest('base64url');
+  } catch {
+    return null;
+  }
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
@@ -66,21 +79,26 @@ export function hashApiKey(plain) {
   return crypto.createHash('sha256').update(String(plain)).digest('hex');
 }
 
-export function findApiKey(plain) {
+export async function findApiKey(plain) {
   if (!plain) return null;
-  const row = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND enabled = 1').get(hashApiKey(plain));
+  const row = await get('SELECT * FROM api_keys WHERE key_hash = ? AND enabled = 1', [hashApiKey(plain)]);
   return row || null;
 }
 
-/* ---------- 初始化管理员账号 ---------- */
+/* ---------- 启动初始化：会话密钥 + 默认管理员账号 ---------- */
 
-export function ensureAdmin() {
-  const existing = db.prepare('SELECT id FROM users WHERE id = 1').get();
+export async function initAuth() {
+  await loadSessionSecret();
+  const existing = await get('SELECT id FROM users WHERE id = 1');
   if (existing) return;
   const username = process.env.ADMIN_USERNAME || 'admin';
   const password = process.env.ADMIN_PASSWORD || 'admin123456';
   const t = now();
-  db.prepare('INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (1, ?, ?, ?, ?)')
-    .run(username, hashPassword(password), t, t);
+  await run('INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (1, ?, ?, ?, ?)', [
+    username,
+    hashPassword(password),
+    t,
+    t,
+  ]);
   console.log(`[info-bridge] 已创建默认管理员账号：${username} / ${password}（请登录后尽快修改密码）`);
 }

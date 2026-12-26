@@ -3,7 +3,8 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import db, { UPLOAD_DIR, now } from '../db.js';
+import { all, get, run, batch, UPLOAD_DIR, now } from '../db.js';
+import { createZip } from '../zip.js';
 import {
   verifyPassword,
   hashPassword,
@@ -63,43 +64,51 @@ function pagination(req, defaultSize = 20, maxSize = 500) {
  *  - 管理后台会话 Cookie（页面使用）
  *  - API Key：请求头 X-API-Key 或 Authorization: Bearer <key>（Agent 调用接口使用）
  */
-export function requireAnyAuth(req, res, next) {
-  const headerKey = req.get('X-API-Key');
-  const bearer = (req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-  const plainKey = headerKey || bearer;
+export async function requireAnyAuth(req, res, next) {
+  try {
+    const headerKey = req.get('X-API-Key');
+    const bearer = (req.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const plainKey = headerKey || bearer;
 
-  if (plainKey) {
-    const key = findApiKey(plainKey.trim());
-    if (!key) return fail(res, 401, 'API Key 无效或已停用', 'INVALID_API_KEY');
-    db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(now(), key.id);
-    req.auth = { type: 'apikey', keyId: key.id, name: key.name };
-    return next();
-  }
-
-  const token = req.cookies?.[SESSION_COOKIE];
-  const session = verifySessionToken(token);
-  if (session) {
-    const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(session.uid);
-    if (user) {
-      req.auth = { type: 'session', user };
+    if (plainKey) {
+      const key = await findApiKey(plainKey.trim());
+      if (!key) return fail(res, 401, 'API Key 无效或已停用', 'INVALID_API_KEY');
+      await run('UPDATE api_keys SET last_used_at = ? WHERE id = ?', [now(), key.id]);
+      req.auth = { type: 'apikey', keyId: key.id, name: key.name };
       return next();
     }
+
+    const token = req.cookies?.[SESSION_COOKIE];
+    const session = verifySessionToken(token);
+    if (session) {
+      const user = await get('SELECT id, username FROM users WHERE id = ?', [session.uid]);
+      if (user) {
+        req.auth = { type: 'session', user };
+        return next();
+      }
+    }
+    return fail(res, 401, '未登录或 API Key 缺失', 'UNAUTHORIZED');
+  } catch (e) {
+    next(e);
   }
-  return fail(res, 401, '未登录或 API Key 缺失', 'UNAUTHORIZED');
 }
 
-/** 仅管理后台会话可用（账号管理、API Key 管理） */
-export function requireSession(req, res, next) {
-  const token = req.cookies?.[SESSION_COOKIE];
-  const session = verifySessionToken(token);
-  if (session) {
-    const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(session.uid);
-    if (user) {
-      req.auth = { type: 'session', user };
-      return next();
+/** 仅管理后台会话可用（账号管理、API Key 管理、数据备份） */
+export async function requireSession(req, res, next) {
+  try {
+    const token = req.cookies?.[SESSION_COOKIE];
+    const session = verifySessionToken(token);
+    if (session) {
+      const user = await get('SELECT id, username FROM users WHERE id = ?', [session.uid]);
+      if (user) {
+        req.auth = { type: 'session', user };
+        return next();
+      }
     }
+    return fail(res, 401, '请先登录管理后台', 'UNAUTHORIZED');
+  } catch (e) {
+    next(e);
   }
-  return fail(res, 401, '请先登录管理后台', 'UNAUTHORIZED');
 }
 
 /* ==================== 上传配置 ==================== */
@@ -121,13 +130,13 @@ function removeStoredFile(storedName) {
 
 /* ==================== 账号管理（仅会话） ==================== */
 
-router.get('/account', requireSession, (req, res) => {
-  const user = db.prepare('SELECT username, created_at, updated_at FROM users WHERE id = 1').get();
+router.get('/account', requireSession, async (req, res) => {
+  const user = await get('SELECT username, created_at, updated_at FROM users WHERE id = 1');
   ok(res, user);
 });
 
-router.put('/account', requireSession, (req, res) => {
-  const user = db.prepare('SELECT * FROM users WHERE id = 1').get();
+router.put('/account', requireSession, async (req, res) => {
+  const user = await get('SELECT * FROM users WHERE id = 1');
   const currentPassword = str(req.body?.currentPassword);
   const newUsername = str(req.body?.username, user.username).trim();
   const newPassword = str(req.body?.newPassword);
@@ -141,8 +150,7 @@ router.put('/account', requireSession, (req, res) => {
   if (!newPassword && newUsername === user.username) return fail(res, 400, '没有任何改动');
 
   const passwordHash = newPassword ? hashPassword(newPassword) : user.password_hash;
-  db.prepare('UPDATE users SET username = ?, password_hash = ?, updated_at = ? WHERE id = 1')
-    .run(newUsername, passwordHash, now());
+  await run('UPDATE users SET username = ?, password_hash = ?, updated_at = ? WHERE id = 1', [newUsername, passwordHash, now()]);
 
   // 密码变更后重新签发会话，旧令牌作废（配合前端刷新）
   if (newPassword) {
@@ -153,18 +161,18 @@ router.put('/account', requireSession, (req, res) => {
       path: '/',
     });
   }
-  const updated = db.prepare('SELECT username, created_at, updated_at FROM users WHERE id = 1').get();
+  const updated = await get('SELECT username, created_at, updated_at FROM users WHERE id = 1');
   ok(res, updated);
 });
 
 /* ==================== API Key 管理（仅会话） ==================== */
 
-router.get('/apikeys', requireSession, (_req, res) => {
-  const rows = db.prepare('SELECT id, name, key_prefix, enabled, last_used_at, created_at FROM api_keys ORDER BY id DESC').all();
+router.get('/apikeys', requireSession, async (_req, res) => {
+  const rows = await all('SELECT id, name, key_prefix, enabled, last_used_at, created_at FROM api_keys ORDER BY id DESC');
   ok(res, rows.map((r) => ({ ...r, enabled: !!r.enabled })));
 });
 
-router.post('/apikeys', requireSession, (req, res) => {
+router.post('/apikeys', requireSession, async (req, res) => {
   const name = str(req.body?.name).trim();
   if (!name) return fail(res, 400, '请填写 Key 名称（建议写明用途或所属 Agent）');
   const lenErr = checkLen([['名称', name, 100]]);
@@ -172,16 +180,20 @@ router.post('/apikeys', requireSession, (req, res) => {
 
   const { plain, prefix, hash } = generateApiKey();
   const createdAt = now();
-  const info = db.prepare('INSERT INTO api_keys (name, key_prefix, key_hash, enabled, created_at) VALUES (?, ?, ?, 1, ?)')
-    .run(name, prefix, hash, createdAt);
+  const info = await run('INSERT INTO api_keys (name, key_prefix, key_hash, enabled, created_at) VALUES (?, ?, ?, 1, ?)', [
+    name,
+    prefix,
+    hash,
+    createdAt,
+  ]);
   // 完整 Key 只在创建时返回一次
   ok(res, { id: info.lastInsertRowid, name, key_prefix: prefix, enabled: true, last_used_at: null, created_at: createdAt, key: plain }, 201);
 });
 
-router.patch('/apikeys/:id', requireSession, (req, res) => {
+router.patch('/apikeys/:id', requireSession, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const row = db.prepare('SELECT * FROM api_keys WHERE id = ?').get(id);
+  const row = await get('SELECT * FROM api_keys WHERE id = ?', [id]);
   if (!row) return fail(res, 404, 'API Key 不存在', 'NOT_FOUND');
 
   const name = req.body?.name !== undefined ? str(req.body.name).trim() : row.name;
@@ -190,33 +202,38 @@ router.patch('/apikeys/:id', requireSession, (req, res) => {
   const lenErr = checkLen([['名称', name, 100]]);
   if (lenErr) return fail(res, 400, lenErr);
 
-  db.prepare('UPDATE api_keys SET name = ?, enabled = ? WHERE id = ?').run(name, enabled, id);
-  const updated = db.prepare('SELECT id, name, key_prefix, enabled, last_used_at, created_at FROM api_keys WHERE id = ?').get(id);
+  await run('UPDATE api_keys SET name = ?, enabled = ? WHERE id = ?', [name, enabled, id]);
+  const updated = await get('SELECT id, name, key_prefix, enabled, last_used_at, created_at FROM api_keys WHERE id = ?', [id]);
   ok(res, { ...updated, enabled: !!updated.enabled });
 });
 
-router.delete('/apikeys/:id', requireSession, (req, res) => {
+router.delete('/apikeys/:id', requireSession, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const info = db.prepare('DELETE FROM api_keys WHERE id = ?').run(id);
+  const info = await run('DELETE FROM api_keys WHERE id = ?', [id]);
   if (!info.changes) return fail(res, 404, 'API Key 不存在', 'NOT_FOUND');
   ok(res, { id });
 });
 
 /* ==================== 概览统计（会话 或 API Key） ==================== */
 
-router.get('/stats', requireAnyAuth, (_req, res) => {
-  const msgTotal = db.prepare('SELECT COUNT(*) AS c FROM messages').get().c;
-  const byStatus = db.prepare('SELECT status, COUNT(*) AS c FROM messages GROUP BY status ORDER BY c DESC').all();
-  const f = db.prepare(`
+router.get('/stats', requireAnyAuth, async (_req, res) => {
+  const msgTotal = (await get('SELECT COUNT(*) AS c FROM messages')).c;
+  const byStatus = await all('SELECT status, COUNT(*) AS c FROM messages GROUP BY status ORDER BY c DESC');
+  const f = await get(`
     SELECT COUNT(*) AS total,
            COALESCE(SUM(size), 0) AS totalSize,
            COALESCE(SUM(CASE WHEN stored_name IS NOT NULL THEN 1 ELSE 0 END), 0) AS uploaded
     FROM files
-  `).get();
+  `);
   ok(res, {
-    messages: { total: msgTotal, byStatus },
-    files: { total: f.total, uploaded: f.uploaded, linked: f.total - f.uploaded, totalSize: f.totalSize },
+    messages: { total: Number(msgTotal), byStatus: byStatus.map((r) => ({ ...r, c: Number(r.c) })) },
+    files: {
+      total: Number(f.total),
+      uploaded: Number(f.uploaded),
+      linked: Number(f.total) - Number(f.uploaded),
+      totalSize: Number(f.totalSize),
+    },
   });
 });
 
@@ -247,7 +264,7 @@ function validateMessage(data) {
   );
 }
 
-router.get('/messages', requireAnyAuth, (req, res) => {
+router.get('/messages', requireAnyAuth, async (req, res) => {
   const { page, pageSize, offset } = pagination(req);
   const where = [];
   const params = [];
@@ -265,35 +282,36 @@ router.get('/messages', requireAnyAuth, (req, res) => {
     params.push(like, like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM messages ${whereSql}`).get(...params).c;
-  const items = db.prepare(`SELECT * FROM messages ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...params, pageSize, offset);
-  ok(res, { items, total, page, pageSize });
+  const totalRow = await get(`SELECT COUNT(*) AS c FROM messages ${whereSql}`, params);
+  const items = await all(`SELECT * FROM messages ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`, [...params, pageSize, offset]);
+  ok(res, { items, total: Number(totalRow.c), page, pageSize });
 });
 
-router.get('/messages/:id', requireAnyAuth, (req, res) => {
+router.get('/messages/:id', requireAnyAuth, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  const row = await get('SELECT * FROM messages WHERE id = ?', [id]);
   if (!row) return fail(res, 404, '消息不存在', 'NOT_FOUND');
   ok(res, row);
 });
 
-router.post('/messages', requireAnyAuth, (req, res) => {
+router.post('/messages', requireAnyAuth, async (req, res) => {
   const data = normalizeMessage(req.body || {});
   const err = validateMessage(data);
   if (err) return fail(res, 400, err);
   const t = now();
-  const info = db.prepare(
-    'INSERT INTO messages (source, title, content, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(data.source, data.title, data.content, data.status, data.note, t, t);
-  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(info.lastInsertRowid);
+  const info = await run(
+    'INSERT INTO messages (source, title, content, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [data.source, data.title, data.content, data.status, data.note, t, t]
+  );
+  const row = await get('SELECT * FROM messages WHERE id = ?', [info.lastInsertRowid]);
   ok(res, row, 201);
 });
 
-function updateMessage(req, res) {
+async function updateMessage(req, res) {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const existing = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  const existing = await get('SELECT * FROM messages WHERE id = ?', [id]);
   if (!existing) return fail(res, 404, '消息不存在', 'NOT_FOUND');
   const body = req.body || {};
   if (!['source', 'title', 'content', 'status', 'note'].some((k) => body[k] !== undefined)) {
@@ -302,19 +320,25 @@ function updateMessage(req, res) {
   const data = normalizeMessage(body, existing);
   const err = validateMessage(data);
   if (err) return fail(res, 400, err);
-  db.prepare(
-    'UPDATE messages SET source = ?, title = ?, content = ?, status = ?, note = ?, updated_at = ? WHERE id = ?'
-  ).run(data.source, data.title, data.content, data.status, data.note, now(), id);
-  ok(res, db.prepare('SELECT * FROM messages WHERE id = ?').get(id));
+  await run('UPDATE messages SET source = ?, title = ?, content = ?, status = ?, note = ?, updated_at = ? WHERE id = ?', [
+    data.source,
+    data.title,
+    data.content,
+    data.status,
+    data.note,
+    now(),
+    id,
+  ]);
+  ok(res, await get('SELECT * FROM messages WHERE id = ?', [id]));
 }
 
 router.put('/messages/:id', requireAnyAuth, updateMessage);
 router.patch('/messages/:id', requireAnyAuth, updateMessage);
 
-router.delete('/messages/:id', requireAnyAuth, (req, res) => {
+router.delete('/messages/:id', requireAnyAuth, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const info = db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  const info = await run('DELETE FROM messages WHERE id = ?', [id]);
   if (!info.changes) return fail(res, 404, '消息不存在', 'NOT_FOUND');
   ok(res, { id });
 });
@@ -325,7 +349,7 @@ function fileUrlFor(storedName) {
   return `/d/${storedName}`;
 }
 
-router.get('/files', requireAnyAuth, (req, res) => {
+router.get('/files', requireAnyAuth, async (req, res) => {
   const { page, pageSize, offset } = pagination(req);
   const where = [];
   const params = [];
@@ -339,15 +363,104 @@ router.get('/files', requireAnyAuth, (req, res) => {
     params.push(like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const total = db.prepare(`SELECT COUNT(*) AS c FROM files ${whereSql}`).get(...params).c;
-  const items = db.prepare(`SELECT * FROM files ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...params, pageSize, offset);
-  ok(res, { items, total, page, pageSize });
+  const totalRow = await get(`SELECT COUNT(*) AS c FROM files ${whereSql}`, params);
+  const items = await all(`SELECT * FROM files ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`, [...params, pageSize, offset]);
+  ok(res, { items, total: Number(totalRow.c), page, pageSize });
 });
 
-router.get('/files/:id', requireAnyAuth, (req, res) => {
+/* 批量导出：把选中的文件打包成一个 zip 下载（外部链接不打包，写进「导出清单.txt」）
+   注意：必须定义在 /files/:id 之前，否则 export 会被当成 id */
+const EXPORT_MAX_FILES = 500;
+
+function safeZipName(title) {
+  return String(title || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 60) || 'file';
+}
+
+router.get('/files/export', requireAnyAuth, async (req, res) => {
+  const rawIds = String(req.query.ids || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!rawIds.length) return fail(res, 400, '请指定要导出的文件（ids，逗号分隔）');
+  if (rawIds.length > EXPORT_MAX_FILES) return fail(res, 400, `一次最多导出 ${EXPORT_MAX_FILES} 个文件`);
+  const ids = [];
+  for (const raw of rawIds) {
+    const id = parseId(raw);
+    if (!id) return fail(res, 400, `ID 不合法：${raw}`);
+    if (!ids.includes(id)) ids.push(id);
+  }
+
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = await all(`SELECT * FROM files WHERE id IN (${placeholders}) ORDER BY id ASC`, ids);
+  if (!rows.length) return fail(res, 404, '所选文件不存在', 'NOT_FOUND');
+
+  const entries = [];
+  const usedNames = new Set();
+  const manifest = ['# Info Bridge 文件导出清单', `导出时间：${now()}`, `文件数量：${rows.length}`, ''];
+  let packed = 0;
+  let missing = 0;
+  let external = 0;
+
+  for (const r of rows) {
+    const isLocal = typeof r.stored_name === 'string' && r.stored_name && String(r.url || '').startsWith('/d/');
+    let note;
+    if (isLocal) {
+      const stored = path.basename(r.stored_name);
+      const p = path.join(UPLOAD_DIR, stored);
+      if (fs.existsSync(p)) {
+        const ext = path.extname(stored).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 16);
+        const base = safeZipName(r.title);
+        let zipName = `${r.id}-${base}${ext}`;
+        let n = 2;
+        while (usedNames.has(zipName)) zipName = `${r.id}-${base}(${n++})${ext}`;
+        usedNames.add(zipName);
+        entries.push({ name: zipName, data: fs.readFileSync(p), mtime: new Date() });
+        packed++;
+        note = `已打包：${zipName}`;
+      } else {
+        missing++;
+        note = '文件本体不存在（可能已被删除），未打包';
+      }
+    } else {
+      external++;
+      note = '外部链接，未打包，请使用下面的链接下载';
+    }
+    manifest.push(`#${r.id}  ${r.title}`);
+    manifest.push(`  来源：${r.source || '—'} | 大小：${formatBytes(r.size)} | 创建：${r.created_at}`);
+    manifest.push(`  链接：${r.url}`);
+    manifest.push(`  状态：${note}`);
+    manifest.push('');
+  }
+  manifest.push(`打包文件 ${packed} 个，外部链接 ${external} 个，缺失文件 ${missing} 个。`);
+  entries.push({ name: '导出清单.txt', data: Buffer.from(manifest.join('\n'), 'utf8'), mtime: new Date() });
+
+  const zip = createZip(entries);
+  const stamp = now().replace(/[^0-9]/g, '').slice(0, 12);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="info-bridge-files-${stamp}.zip"`);
+  res.setHeader('Content-Length', String(zip.length));
+  res.end(zip);
+});
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+router.get('/files/:id', requireAnyAuth, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const row = db.prepare('SELECT * FROM files WHERE id = ?').get(id);
+  const row = await get('SELECT * FROM files WHERE id = ?', [id]);
   if (!row) return fail(res, 404, '文件不存在', 'NOT_FOUND');
   ok(res, row);
 });
@@ -358,7 +471,7 @@ const maybeUpload = (req, res, next) => {
   return next();
 };
 
-router.post('/files', requireAnyAuth, maybeUpload, (req, res) => {
+router.post('/files', requireAnyAuth, maybeUpload, async (req, res) => {
   // multer 出错时，错误会走统一错误处理
   const body = req.body || {};
   let title = str(body.title).trim();
@@ -388,16 +501,18 @@ router.post('/files', requireAnyAuth, maybeUpload, (req, res) => {
   }
 
   const t = now();
-  const info = db.prepare('INSERT INTO files (title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(title, source, Math.round(size), url, storedName, t, t);
-  const row = db.prepare('SELECT * FROM files WHERE id = ?').get(info.lastInsertRowid);
+  const info = await run(
+    'INSERT INTO files (title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [title, source, Math.round(size), url, storedName, t, t]
+  );
+  const row = await get('SELECT * FROM files WHERE id = ?', [info.lastInsertRowid]);
   ok(res, row, 201);
 });
 
-function updateFile(req, res) {
+async function updateFile(req, res) {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const existing = db.prepare('SELECT * FROM files WHERE id = ?').get(id);
+  const existing = await get('SELECT * FROM files WHERE id = ?', [id]);
   if (!existing) return fail(res, 404, '文件不存在', 'NOT_FOUND');
   const body = req.body || {};
 
@@ -429,21 +544,28 @@ function updateFile(req, res) {
     return fail(res, 400, lenErr);
   }
 
-  db.prepare('UPDATE files SET title = ?, source = ?, size = ?, url = ?, stored_name = ?, updated_at = ? WHERE id = ?')
-    .run(title, source, Math.round(size), url, storedName, now(), id);
+  await run('UPDATE files SET title = ?, source = ?, size = ?, url = ?, stored_name = ?, updated_at = ? WHERE id = ?', [
+    title,
+    source,
+    Math.round(size),
+    url,
+    storedName,
+    now(),
+    id,
+  ]);
   if (oldStored) removeStoredFile(oldStored);
-  ok(res, db.prepare('SELECT * FROM files WHERE id = ?').get(id));
+  ok(res, await get('SELECT * FROM files WHERE id = ?', [id]));
 }
 
 router.put('/files/:id', requireAnyAuth, maybeUpload, updateFile);
 router.patch('/files/:id', requireAnyAuth, maybeUpload, updateFile);
 
-router.delete('/files/:id', requireAnyAuth, (req, res) => {
+router.delete('/files/:id', requireAnyAuth, async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return fail(res, 400, 'ID 不合法');
-  const row = db.prepare('SELECT * FROM files WHERE id = ?').get(id);
+  const row = await get('SELECT * FROM files WHERE id = ?', [id]);
   if (!row) return fail(res, 404, '文件不存在', 'NOT_FOUND');
-  db.prepare('DELETE FROM files WHERE id = ?').run(id);
+  await run('DELETE FROM files WHERE id = ?', [id]);
   if (row.stored_name) removeStoredFile(row.stored_name);
   ok(res, { id });
 });
@@ -459,18 +581,18 @@ const restoreUpload = multer({
   limits: { fileSize: Math.max(MAX_UPLOAD_MB, 100) * 1024 * 1024 },
 });
 
-/** 导出全量备份：SQLite 全部业务表 + uploads 下已上传文件（base64），单 JSON 文件 */
-router.get('/backup', requireSession, (_req, res, next) => {
+/** 导出全量备份：全部业务表 + uploads 下已上传文件（base64），单 JSON 文件 */
+router.get('/backup', requireSession, async (_req, res, next) => {
   try {
     const dump = {
       app: BACKUP_APP,
       format: BACKUP_FORMAT,
       exportedAt: now(),
       tables: {
-        users: db.prepare('SELECT * FROM users').all(),
-        api_keys: db.prepare('SELECT * FROM api_keys').all(),
-        messages: db.prepare('SELECT * FROM messages').all(),
-        files: db.prepare('SELECT * FROM files').all(),
+        users: await all('SELECT * FROM users'),
+        api_keys: await all('SELECT * FROM api_keys'),
+        messages: await all('SELECT * FROM messages'),
+        files: await all('SELECT * FROM files'),
       },
       uploads: {},
     };
@@ -491,7 +613,7 @@ router.get('/backup', requireSession, (_req, res, next) => {
 
 /** 从备份文件恢复：整表替换（保留原 ID）+ 替换 uploads 目录内容；meta（会话密钥）不动 */
 router.post('/restore', requireSession, (req, res, next) => {
-  restoreUpload.single('file')(req, res, (err) => {
+  restoreUpload.single('file')(req, res, async (err) => {
     if (err) return next(err);
     try {
       if (!req.file || !req.file.buffer?.length) return fail(res, 400, '请选择备份文件（.json）');
@@ -522,21 +644,38 @@ router.post('/restore', requireSession, (req, res, next) => {
         uploads.push([name, Buffer.from(v, 'base64')]);
       }
 
-      // 1) 数据库整表替换（单事务，任一条失败全部回滚）
-      const restoreDb = db.transaction(() => {
-        db.exec('DELETE FROM messages; DELETE FROM files; DELETE FROM api_keys; DELETE FROM users;');
-        const insUser = db.prepare('INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (@id, @username, @password_hash, @created_at, @updated_at)');
-        for (const r of users) {
-          insUser.run({ id: r.id ?? 1, username: r.username, password_hash: r.password_hash, created_at: r.created_at, updated_at: r.updated_at });
-        }
-        const insKey = db.prepare('INSERT INTO api_keys (id, name, key_prefix, key_hash, enabled, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        for (const r of apiKeys) insKey.run(r.id, r.name, r.key_prefix, r.key_hash, r.enabled ? 1 : 0, r.last_used_at ?? null, r.created_at);
-        const insMsg = db.prepare('INSERT INTO messages (id, source, title, content, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-        for (const r of messages) insMsg.run(r.id, r.source ?? '', r.title, r.content ?? '', r.status ?? '待处理', r.note ?? '', r.created_at, r.updated_at);
-        const insFile = db.prepare('INSERT INTO files (id, title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-        for (const r of files) insFile.run(r.id, r.title, r.source ?? '', r.size ?? 0, r.url, r.stored_name ?? null, r.created_at, r.updated_at);
-      });
-      restoreDb();
+      // 1) 数据库整表替换（单事务 batch，任一条失败全部回滚）
+      const stmts = [
+        { sql: 'DELETE FROM messages' },
+        { sql: 'DELETE FROM files' },
+        { sql: 'DELETE FROM api_keys' },
+        { sql: 'DELETE FROM users' },
+      ];
+      for (const r of users) {
+        stmts.push({
+          sql: 'INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+          args: [r.id ?? 1, r.username, r.password_hash, r.created_at, r.updated_at],
+        });
+      }
+      for (const r of apiKeys) {
+        stmts.push({
+          sql: 'INSERT INTO api_keys (id, name, key_prefix, key_hash, enabled, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          args: [r.id, r.name, r.key_prefix, r.key_hash, r.enabled ? 1 : 0, r.last_used_at ?? null, r.created_at],
+        });
+      }
+      for (const r of messages) {
+        stmts.push({
+          sql: 'INSERT INTO messages (id, source, title, content, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [r.id, r.source ?? '', r.title, r.content ?? '', r.status ?? '待处理', r.note ?? '', r.created_at, r.updated_at],
+        });
+      }
+      for (const r of files) {
+        stmts.push({
+          sql: 'INSERT INTO files (id, title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [r.id, r.title, r.source ?? '', r.size ?? 0, r.url, r.stored_name ?? null, r.created_at, r.updated_at],
+        });
+      }
+      await batch(stmts);
 
       // 2) 上传文件：写入备份中的文件，删除备份里没有的旧文件
       const keep = new Set(uploads.map(([n]) => n));

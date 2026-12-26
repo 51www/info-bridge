@@ -285,6 +285,10 @@
       }
       for (const row of data.items) {
         const tr = h('tr', null,
+          h('td', { class: 'col-check-cell' }, h('input', {
+            type: 'checkbox', class: 'row-check', checked: state.selected.has(row.id), 'aria-label': `选择文件 #${row.id}`,
+            onChange: (e) => toggleRow(row.id, e.target.checked),
+          })),
           h('td', { class: 'cell-mono' }, '#' + row.id),
           h('td', { title: row.source }, row.source || h('span', { class: 'cell-empty' }, '—')),
           h('td', { class: 'cell-strong', title: row.title }, row.title),
@@ -302,6 +306,7 @@
         tbody.appendChild(tr);
       }
       renderPager(pager, data, (p) => { state.page = p; load(); });
+      updateExportState();
     }
 
     function viewMessage(row) {
@@ -431,9 +436,64 @@
   /* ==================== 文件管理 ==================== */
 
   function initFiles() {
-    const state = { page: 1, pageSize: 20, q: '', source: '' };
+    const state = { page: 1, pageSize: 20, q: '', source: '', selected: new Set(), pageIds: [] };
     const tbody = $('#file-tbody');
     const pager = $('#file-pager');
+    const checkAll = $('#file-check-all');
+    const exportBtn = $('#btn-export-files');
+    const exportCount = $('#file-selected-count');
+
+    function updateExportState() {
+      const n = state.selected.size;
+      exportBtn.disabled = n === 0;
+      exportCount.textContent = n ? `（${n}）` : '';
+      if (checkAll) {
+        const sel = state.pageIds.filter((id) => state.selected.has(id)).length;
+        checkAll.checked = state.pageIds.length > 0 && sel === state.pageIds.length;
+        checkAll.indeterminate = sel > 0 && sel < state.pageIds.length;
+        checkAll.disabled = state.pageIds.length === 0;
+      }
+    }
+
+    function toggleRow(id, checked) {
+      if (checked) state.selected.add(id); else state.selected.delete(id);
+      updateExportState();
+    }
+
+    checkAll.addEventListener('change', () => {
+      for (const id of state.pageIds) {
+        if (checkAll.checked) state.selected.add(id); else state.selected.delete(id);
+      }
+      tbody.querySelectorAll('input.row-check').forEach((cb) => { cb.checked = checkAll.checked; });
+      updateExportState();
+    });
+
+    exportBtn.addEventListener('click', () => withBusy(exportBtn, async () => {
+      const ids = [...state.selected];
+      if (!ids.length) return;
+      try {
+        const res = await fetch('/api/files/export?ids=' + encodeURIComponent(ids.join(',')), { credentials: 'same-origin' });
+        if (res.status === 401) { location.href = '/login'; return; }
+        if (!res.ok) {
+          let msg = `导出失败（${res.status}）`;
+          try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch {}
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const cd = res.headers.get('Content-Disposition') || '';
+        const m = /filename="([^"]+)"/.exec(cd);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = m ? m[1] : 'info-bridge-files.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        toast(`已导出 ${ids.length} 个文件（zip）`);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }));
 
     async function loadStats() {
       try {
@@ -453,7 +513,9 @@
         const data = await api('GET', '/api/files?' + params.toString());
         render(data);
       } catch (e) {
-        emptyState(tbody, 8, '加载失败', e.message);
+        state.pageIds = [];
+        emptyState(tbody, 9, '加载失败', e.message);
+        updateExportState();
       }
       loadStats();
     }
@@ -461,11 +523,13 @@
     function render(data) {
       tbody.innerHTML = '';
       const filtered = !!(state.q || state.source);
+      state.pageIds = data.items.map((i) => i.id);
       if (!data.items.length) {
-        emptyState(tbody, 8,
+        emptyState(tbody, 9,
           filtered ? '没有符合条件的文件' : '还没有文件',
           filtered ? '调整筛选条件，或点击「重置筛选」查看全部' : '点击右上角「上传文件」或「登记外部链接」开始');
         pager.innerHTML = '';
+        updateExportState();
         return;
       }
       for (const row of data.items) {
@@ -473,6 +537,10 @@
         const href = fullUrl(row.url);
         const linkEl = h('a', { href, target: '_blank', rel: 'noopener', class: 'cell-mono', title: row.url }, isLocal ? row.url.replace(/^\/d\//, '').slice(0, 12) + '…' : row.url);
         const tr = h('tr', null,
+          h('td', { class: 'col-check-cell' }, h('input', {
+            type: 'checkbox', class: 'row-check', checked: state.selected.has(row.id), 'aria-label': `选择文件 #${row.id}`,
+            onChange: (e) => toggleRow(row.id, e.target.checked),
+          })),
           h('td', { class: 'cell-mono' }, '#' + row.id),
           h('td', { title: row.source }, row.source || h('span', { class: 'cell-empty' }, '—')),
           h('td', { class: 'cell-strong', title: row.title }, row.title),
@@ -489,6 +557,7 @@
         tbody.appendChild(tr);
       }
       renderPager(pager, data, (p) => { state.page = p; load(); });
+      updateExportState();
     }
 
     async function copyAndToast(text, msg) {
@@ -630,6 +699,7 @@
       if (!yes) return;
       try {
         await api('DELETE', '/api/files/' + row.id);
+        state.selected.delete(row.id);
         toast('文件已删除');
         load();
       } catch (e) { toast(e.message, true); }
