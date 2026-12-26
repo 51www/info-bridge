@@ -6,6 +6,8 @@
 - 开放接口：**消息 CRUD**、**文件 CRUD**（支持上传文件自动生成下载链接，也支持只登记外部链接）
 - 后台登录用账号密码（Cookie 会话）；Agent 调接口用 API Key（`X-API-Key` 或 `Authorization: Bearer`）
 
+> 给接入方使用的完整接口文档（字段说明、请求/响应示例、Node.js / Python / curl 示例、错误码）：**[docs/API.md](docs/API.md)**
+
 ## 快速开始
 
 ```bash
