@@ -183,8 +183,12 @@ info-bridge/
 
 ## 数据与备份
 
-- 所有数据都在 `data/` 目录：`info-bridge.db`（WAL 模式，同目录可能有 `-wal`/`-shm` 文件）和 `uploads/`。
-- 备份：停服后整目录拷贝，或在线用 `sqlite3 data/info-bridge.db ".backup backup.db"` 并同步 `uploads/`。
+- 所有数据都在 `DATA_DIR` 目录（默认 `data/`）：`info-bridge.db`（SQLite，WAL 模式，同目录可能有 `-wal`/`-shm` 文件）和 `uploads/`（已上传文件）。
+- **网页端备份 / 恢复（推荐）**：登录后台 → 账号管理 → 「数据备份与恢复」
+  - 「下载备份文件」：导出单个 `info-bridge-backup-YYYYMMDDHHmm.json`，含管理员账号、API Key、消息、文件记录及已上传文件全部内容；
+  - 「选择备份文件恢复」：上传该 JSON，整表替换当前数据并还原 `uploads/`（保留原 ID，原下载链接继续有效）；恢复不可撤销，会覆盖当前全部数据。
+  - 对应接口（仅后台会话可用）：`GET /api/backup`、`POST /api/restore`（multipart 字段名 `file`）。
+- 手工备份：在线用 `sqlite3 data/info-bridge.db ".backup backup.db"` 并同步 `uploads/`；停服后整目录拷贝亦可。
 - 重置：停服删除 `data/` 目录即可，下次启动会重新创建默认管理员。
 
 ## 部署提示
@@ -193,3 +197,6 @@ info-bridge/
 - 必须修改默认密码 `admin123456`。
 - 提供给 Agent 的 Key 按用途分开发放，泄露后直接「停用」或「删除」即可失效。
 - 服务默认监听 `0.0.0.0`，只想本机访问可用 `HOST=127.0.0.1 npm start`。
+- **数据持久化**：数据保存在服务本机文件系统的 `DATA_DIR` 里。若部署平台每次发布都会重建文件系统（Trae 站点托管这类容器/站点平台即如此），`data/` 会被清空，表现为「每次部署数据都没了」。两种应对办法：
+  1. 平台支持挂载持久目录或设置环境变量时，把 `DATA_DIR` 指向持久目录（如 `/data/info-bridge`），数据就不随部署丢失；
+  2. 平台不支持持久目录时：部署前先在后台「账号管理 → 下载备份文件」，部署完成后重新部署好再「选择备份文件恢复」，即可找回全部数据（新部署默认管理员仍为 `admin / admin123456`，恢复后变回备份里的账号密码）。

@@ -53,4 +53,23 @@
   </form>
 </div>
 
+<div class="card backup-card">
+  <div class="backup-inner">
+    <div class="form-section-title">数据备份与恢复</div>
+    <p class="backup-desc">所有消息、文件、API Key 与管理员账号都存放在服务的 <code>data/</code> 目录（SQLite + 上传文件）。部署到临时文件系统的平台时，重新部署会清空该目录：<strong>部署前先下载备份，部署后上传恢复</strong>即可找回全部数据。</p>
+    <div class="backup-actions">
+      <button id="btn-backup-download" class="btn btn-primary" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+        下载备份文件
+      </button>
+      <button id="btn-backup-restore" class="btn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+        选择备份文件恢复
+      </button>
+      <input type="file" id="backup-file-input" accept=".json,application/json" hidden>
+    </div>
+    <p class="backup-hint">备份文件是单个 <code>.json</code>，包含全部数据表和已上传文件内容。恢复会<strong>覆盖当前全部数据</strong>，请谨慎操作。</p>
+  </div>
+</div>
+
 <%- include('partials/foot') %>

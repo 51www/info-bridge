@@ -443,6 +443,8 @@ curl http://localhost:3000/api/stats -H "X-API-Key: ib_xxx"
 | `POST` | `/api/apikeys` | 创建 Key：`{ name }`，响应中 `key` 为完整 Key（仅此一次） |
 | `PATCH` | `/api/apikeys/:id` | 修改 Key：`{ name?, enabled? }`，`enabled: false` 即停用 |
 | `DELETE` | `/api/apikeys/:id` | 删除 Key |
+| `GET` | `/api/backup` | 下载全量备份（单个 JSON：管理员账号、API Key、消息、文件记录 + 已上传文件 base64） |
+| `POST` | `/api/restore` | 上传备份恢复数据：`multipart/form-data`，字段 `file` 为备份 JSON；整表替换并还原上传文件（不可撤销） |
 
 登录 / 退出（表单提交）：
 

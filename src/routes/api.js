@@ -448,4 +448,117 @@ router.delete('/files/:id', requireAnyAuth, (req, res) => {
   ok(res, { id });
 });
 
+/* ==================== 数据备份与恢复（仅会话） ==================== */
+
+const BACKUP_APP = 'info-bridge';
+const BACKUP_FORMAT = 1;
+const UPLOAD_FILE_RE = /^[a-f0-9]{32}(\.[a-z0-9]{1,16})?$/;
+
+const restoreUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: Math.max(MAX_UPLOAD_MB, 100) * 1024 * 1024 },
+});
+
+/** 导出全量备份：SQLite 全部业务表 + uploads 下已上传文件（base64），单 JSON 文件 */
+router.get('/backup', requireSession, (_req, res, next) => {
+  try {
+    const dump = {
+      app: BACKUP_APP,
+      format: BACKUP_FORMAT,
+      exportedAt: now(),
+      tables: {
+        users: db.prepare('SELECT * FROM users').all(),
+        api_keys: db.prepare('SELECT * FROM api_keys').all(),
+        messages: db.prepare('SELECT * FROM messages').all(),
+        files: db.prepare('SELECT * FROM files').all(),
+      },
+      uploads: {},
+    };
+    for (const name of fs.readdirSync(UPLOAD_DIR)) {
+      if (!UPLOAD_FILE_RE.test(name)) continue;
+      const p = path.join(UPLOAD_DIR, name);
+      const st = fs.statSync(p);
+      if (st.isFile()) dump.uploads[name] = fs.readFileSync(p).toString('base64');
+    }
+    const stamp = now().replace(/[^0-9]/g, '').slice(0, 12);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="info-bridge-backup-${stamp}.json"`);
+    res.send(JSON.stringify(dump));
+  } catch (e) {
+    next(e);
+  }
+});
+
+/** 从备份文件恢复：整表替换（保留原 ID）+ 替换 uploads 目录内容；meta（会话密钥）不动 */
+router.post('/restore', requireSession, (req, res, next) => {
+  restoreUpload.single('file')(req, res, (err) => {
+    if (err) return next(err);
+    try {
+      if (!req.file || !req.file.buffer?.length) return fail(res, 400, '请选择备份文件（.json）');
+      let data;
+      try {
+        data = JSON.parse(req.file.buffer.toString('utf8'));
+      } catch {
+        return fail(res, 400, '备份文件不是合法的 JSON');
+      }
+      if (!data || data.app !== BACKUP_APP || data.format !== BACKUP_FORMAT || !data.tables || typeof data.tables !== 'object') {
+        return fail(res, 400, '不是有效的 Info Bridge 备份文件');
+      }
+      const pick = (k) => (Array.isArray(data.tables[k]) ? data.tables[k] : []);
+      const users = pick('users');
+      const apiKeys = pick('api_keys');
+      const messages = pick('messages');
+      const files = pick('files');
+      if (!users.length || !users[0]?.username || !users[0]?.password_hash) {
+        return fail(res, 400, '备份里缺少管理员账号，已中止恢复');
+      }
+      const rawUploads = data.uploads && typeof data.uploads === 'object' ? data.uploads : {};
+      const uploads = [];
+      for (const [k, v] of Object.entries(rawUploads)) {
+        const name = String(k);
+        if (name !== path.basename(name) || !UPLOAD_FILE_RE.test(name) || typeof v !== 'string') {
+          return fail(res, 400, '备份中的文件名不合法，已中止恢复');
+        }
+        uploads.push([name, Buffer.from(v, 'base64')]);
+      }
+
+      // 1) 数据库整表替换（单事务，任一条失败全部回滚）
+      const restoreDb = db.transaction(() => {
+        db.exec('DELETE FROM messages; DELETE FROM files; DELETE FROM api_keys; DELETE FROM users;');
+        const insUser = db.prepare('INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (@id, @username, @password_hash, @created_at, @updated_at)');
+        for (const r of users) {
+          insUser.run({ id: r.id ?? 1, username: r.username, password_hash: r.password_hash, created_at: r.created_at, updated_at: r.updated_at });
+        }
+        const insKey = db.prepare('INSERT INTO api_keys (id, name, key_prefix, key_hash, enabled, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        for (const r of apiKeys) insKey.run(r.id, r.name, r.key_prefix, r.key_hash, r.enabled ? 1 : 0, r.last_used_at ?? null, r.created_at);
+        const insMsg = db.prepare('INSERT INTO messages (id, source, title, content, status, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const r of messages) insMsg.run(r.id, r.source ?? '', r.title, r.content ?? '', r.status ?? '待处理', r.note ?? '', r.created_at, r.updated_at);
+        const insFile = db.prepare('INSERT INTO files (id, title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        for (const r of files) insFile.run(r.id, r.title, r.source ?? '', r.size ?? 0, r.url, r.stored_name ?? null, r.created_at, r.updated_at);
+      });
+      restoreDb();
+
+      // 2) 上传文件：写入备份中的文件，删除备份里没有的旧文件
+      const keep = new Set(uploads.map(([n]) => n));
+      for (const [name, buf] of uploads) fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
+      for (const existing of fs.readdirSync(UPLOAD_DIR)) {
+        if (keep.has(existing)) continue;
+        const p = path.join(UPLOAD_DIR, existing);
+        if (fs.statSync(p).isFile()) fs.rmSync(p, { force: true });
+      }
+
+      ok(res, {
+        restoredAt: now(),
+        exportedAt: data.exportedAt || null,
+        messages: messages.length,
+        files: files.length,
+        api_keys: apiKeys.length,
+        uploads: uploads.length,
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+});
+
 export default router;

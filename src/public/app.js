@@ -844,6 +844,69 @@
         }
       });
     });
+
+    /* ---- 数据备份与恢复 ---- */
+    const backupBtn = $('#btn-backup-download');
+    if (backupBtn) {
+      backupBtn.addEventListener('click', () => withBusy(backupBtn, async () => {
+        try {
+          const res = await fetch('/api/backup', { credentials: 'same-origin' });
+          if (res.status === 401) { location.href = '/login'; return; }
+          if (!res.ok) {
+            let msg = '下载失败';
+            try { const j = await res.json(); msg = (j.error && j.error.message) || msg; } catch {}
+            throw new Error(msg);
+          }
+          const blob = await res.blob();
+          const cd = res.headers.get('Content-Disposition') || '';
+          const m = /filename="([^"]+)"/.exec(cd);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = m ? m[1] : 'info-bridge-backup.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+          toast('备份已下载，请妥善保存');
+        } catch (e) {
+          toast(e.message, true);
+        }
+      }));
+    }
+
+    const restoreBtn = $('#btn-backup-restore');
+    const restoreInput = $('#backup-file-input');
+    if (restoreBtn && restoreInput) {
+      restoreBtn.addEventListener('click', () => restoreInput.click());
+      restoreInput.addEventListener('change', async () => {
+        const file = restoreInput.files && restoreInput.files[0];
+        if (!file) return;
+        const yes = await confirmDialog(
+          '恢复备份',
+          `将用「${file.name}」覆盖当前全部数据（消息、文件、API Key、管理员账号和已上传文件），且不可撤销。确定要继续吗？`,
+          '覆盖并恢复'
+        );
+        if (!yes) { restoreInput.value = ''; return; }
+        const fd = new FormData();
+        fd.append('file', file);
+        restoreBtn.disabled = true;
+        try {
+          const res = await fetch('/api/restore', { method: 'POST', body: fd, credentials: 'same-origin' });
+          if (res.status === 401) { location.href = '/login'; return; }
+          let j = null;
+          try { j = await res.json(); } catch {}
+          if (!res.ok || !j || !j.ok) throw new Error((j && j.error && j.error.message) || `恢复失败（${res.status}）`);
+          const d = j.data;
+          toast(`恢复成功：消息 ${d.messages} 条、文件 ${d.files} 条、API Key ${d.api_keys} 个、上传文件 ${d.uploads} 个`);
+          setTimeout(() => location.reload(), 1200);
+        } catch (e) {
+          toast(e.message, true);
+        } finally {
+          restoreBtn.disabled = false;
+          restoreInput.value = '';
+        }
+      });
+    }
   }
 
   /* ==================== 接口文档页 ==================== */

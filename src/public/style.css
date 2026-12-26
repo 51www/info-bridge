@@ -1305,3 +1305,24 @@ code {
   .docs-body h2 { font-size: 17px; }
   .docs-body table { display: block; overflow-x: auto; }
 }
+
+
+/* 账号管理页 · 数据备份与恢复卡片 */
+.card.backup-card {
+  flex: 0 0 auto;
+  margin-top: 18px;
+  padding: 22px 24px 24px;
+}
+.backup-inner { max-width: 1000px; }
+.backup-desc { margin: 10px 0 16px; color: var(--text-2); font-size: 13.5px; line-height: 1.75; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.backup-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.backup-actions .btn svg { width: 15px; height: 15px; }
+.backup-hint { margin: 12px 0 0; color: var(--text-3); font-size: 12.5px; }
+.backup-desc code, .backup-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  background: #eef2f7;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
