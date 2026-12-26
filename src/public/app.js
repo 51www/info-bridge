@@ -830,6 +830,85 @@
     });
   }
 
+  /* ==================== 接口文档页 ==================== */
+
+  function initDocs() {
+    const body = $('#docs-body');
+    const toc = $('#docs-toc');
+    if (!body) return;
+    const heads = Array.from(body.querySelectorAll('h2, h3'));
+    const links = [];
+
+    if (toc) {
+      toc.appendChild(h('div', { class: 'docs-toc-title' }, '文档目录'));
+      heads.forEach((el, i) => {
+        const id = 'sec-' + (i + 1);
+        el.id = id;
+        const a = h('a', {
+          href: '#' + id,
+          class: el.tagName === 'H3' ? 'toc-h3' : '',
+          title: el.textContent.trim(),
+        }, el.textContent.trim());
+        toc.appendChild(a);
+        links.push({ a, el });
+      });
+    }
+
+    // 滚动高亮当前章节（在 .main 滚动容器内）
+    const scroller = $('.main');
+    if (scroller && links.length) {
+      const setActive = (target) => {
+        links.forEach((lnk) => lnk.a.classList.toggle('active', lnk.a === target));
+      };
+      links.forEach((lnk) => lnk.a.addEventListener('click', () => setActive(lnk.a)));
+      let ticking = false;
+      scroller.addEventListener('scroll', () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          ticking = false;
+          const top = scroller.getBoundingClientRect().top + 90;
+          let cur = links[0];
+          for (const lnk of links) {
+            if (lnk.el.getBoundingClientRect().top <= top) cur = lnk; else break;
+          }
+          if (cur) setActive(cur.a);
+        });
+      }, { passive: true });
+      // 带 hash 进入时定位到对应章节
+      if (location.hash) {
+        const target = body.querySelector(location.hash);
+        if (target) target.scrollIntoView();
+      }
+      setActive(links[0].a);
+    }
+
+    // 代码块复制按钮
+    body.querySelectorAll('pre').forEach((pre) => {
+      const btn = h('button', { class: 'code-copy', type: 'button', 'aria-label': '复制代码' }, '复制');
+      btn.addEventListener('click', async () => {
+        const code = (pre.querySelector('code') || pre).innerText;
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(code);
+          ok = true;
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = code;
+          ta.style.cssText = 'position:fixed;opacity:0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { ok = document.execCommand('copy'); } catch {}
+          ta.remove();
+        }
+        btn.textContent = ok ? '已复制' : '复制失败';
+        btn.classList.toggle('copied', ok);
+        setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('copied'); }, 1600);
+      });
+      pre.appendChild(btn);
+    });
+  }
+
   /* ==================== 启动 ==================== */
 
   initNav();
@@ -839,4 +918,5 @@
   else if (page === 'files') initFiles();
   else if (page === 'apikeys') initApiKeys();
   else if (page === 'account') initAccount();
+  else if (page === 'docs') initDocs();
 })();

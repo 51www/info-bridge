@@ -1,5 +1,8 @@
 import express from 'express';
-import db from '../db.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { marked } from 'marked';
+import db, { ROOT_DIR } from '../db.js';
 import { verifyPassword, createSessionToken, verifySessionToken } from '../auth.js';
 import { SESSION_COOKIE } from './api.js';
 
@@ -59,8 +62,29 @@ const PAGES = [
 
 for (const p of PAGES) {
   router.get(p.path, requirePage, (req, res) => {
-    res.render(p.view, { title: p.title, active: p.active, username: req.user.username });
+    res.render(p.view, { title: p.title, active: p.active, username: req.user.username, loggedIn: true });
   });
 }
+
+/* 接口文档页面：把 docs/API.md 渲染成页面，挂在 /docs（无需登录也能看） */
+router.get('/docs', async (req, res, next) => {
+  try {
+    const user = currentUser(req);
+    let md = fs.readFileSync(path.join(ROOT_DIR, 'docs', 'API.md'), 'utf8');
+    // 去掉 markdown 的一级标题（页面头部单独渲染）与「目录」块（页面左侧自动生成目录）
+    md = md.replace(/^# .*\r?\n+/, '');
+    md = md.replace(/^## 目录[\s\S]*?\r?\n---\r?\n/m, '');
+    const docsHtml = await marked.parse(md, { gfm: true });
+    res.render('docs', {
+      title: '接口文档',
+      active: 'docs',
+      username: user ? user.username : '',
+      loggedIn: !!user,
+      docsHtml,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
 
 export default router;

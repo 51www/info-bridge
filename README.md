@@ -6,7 +6,7 @@
 - 开放接口：**消息 CRUD**、**文件 CRUD**（支持上传文件自动生成下载链接，也支持只登记外部链接）
 - 后台登录用账号密码（Cookie 会话）；Agent 调接口用 API Key（`X-API-Key` 或 `Authorization: Bearer`）
 
-> 给接入方使用的完整接口文档（字段说明、请求/响应示例、Node.js / Python / curl 示例、错误码）：**[docs/API.md](docs/API.md)**
+> 接口使用文档已做成后台页面：启动服务后打开 **http://localhost:3000/docs** 查看（侧栏「帮助 → 接口文档」也有入口，无需登录即可访问；文档源文件为 `docs/API.md`，修改后刷新页面即生效）。
 
 ## 快速开始
 

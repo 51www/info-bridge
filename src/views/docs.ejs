@@ -1,0 +1,15 @@
+<%- include('partials/head') %>
+
+<div class="page-head">
+  <div>
+    <h1>接口使用文档</h1>
+    <p class="page-sub">Info Bridge 对外接口的认证方式、字段说明、请求/响应示例与错误码（页面地址 <code>/docs</code>，源文件 docs/API.md）</p>
+  </div>
+</div>
+
+<div class="docs-layout">
+  <aside class="docs-toc" id="docs-toc" aria-label="文档目录"></aside>
+  <article class="card docs-body" id="docs-body"><%- docsHtml %></article>
+</div>
+
+<%- include('partials/foot') %>

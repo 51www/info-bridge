@@ -1,7 +1,7 @@
 # Info Bridge 接口使用文档
 
 > 适用版本：当前 main 分支（v1）。面向需要调用 Info Bridge 进行**消息传递**与**文件交换**的 Agent / 脚本 / 服务。
-> 后台页面操作与部署说明见 [README](../README.md)。
+> 后台页面操作与部署说明见项目根目录 `README.md`。
 
 ---
 
