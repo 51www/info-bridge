@@ -126,6 +126,16 @@
     if (opts.body) dialog.appendChild(h('div', { class: cls.bodyClass }, opts.body));
     if (opts.footer) dialog.appendChild(h('div', { class: cls.footClass }, opts.footer));
 
+    // 弹窗内输入框按回车 = 点主按钮提交
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      const t = e.target;
+      if (!t || t.tagName !== 'INPUT') return;
+      const footer = dialog.querySelector('.' + cls.footClass);
+      const primary = footer && footer.querySelector('.btn-primary');
+      if (primary && !primary.disabled) { e.preventDefault(); primary.click(); }
+    });
+
     overlay.appendChild(dialog);
     overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
     document.addEventListener('keydown', onKey);
@@ -382,6 +392,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
       fTitle.focus();
     }
 
@@ -523,6 +534,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
     }
 
     function openLinkCreate() {
@@ -561,6 +573,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
       fTitle.focus();
     }
 
@@ -609,6 +622,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
     }
 
     async function deleteFile(row) {
@@ -708,6 +722,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
       fName.focus();
     }
 
@@ -765,6 +780,7 @@
           submitBtn,
         ],
       });
+      submitBtn.addEventListener('click', submit);
       fName.focus();
       fName.select();
     }
