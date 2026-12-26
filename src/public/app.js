@@ -285,10 +285,6 @@
       }
       for (const row of data.items) {
         const tr = h('tr', null,
-          h('td', { class: 'col-check-cell' }, h('input', {
-            type: 'checkbox', class: 'row-check', checked: state.selected.has(row.id), 'aria-label': `选择文件 #${row.id}`,
-            onChange: (e) => toggleRow(row.id, e.target.checked),
-          })),
           h('td', { class: 'cell-mono' }, '#' + row.id),
           h('td', { title: row.source }, row.source || h('span', { class: 'cell-empty' }, '—')),
           h('td', { class: 'cell-strong', title: row.title }, row.title),
@@ -306,7 +302,6 @@
         tbody.appendChild(tr);
       }
       renderPager(pager, data, (p) => { state.page = p; load(); });
-      updateExportState();
     }
 
     function viewMessage(row) {
