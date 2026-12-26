@@ -1,0 +1,193 @@
+# Info Bridge
+
+多 Agent 平台之间的**信息交互 + 文件交换**服务。Node.js（Express）+ SQLite 单文件数据库，自带服务端渲染管理后台和 JSON 接口。
+
+- 管理后台 4 个页面：**消息管理 / 文件管理 / API Key 管理 / 账号管理**
+- 开放接口：**消息 CRUD**、**文件 CRUD**（支持上传文件自动生成下载链接，也支持只登记外部链接）
+- 后台登录用账号密码（Cookie 会话）；Agent 调接口用 API Key（`X-API-Key` 或 `Authorization: Bearer`）
+
+## 快速开始
+
+```bash
+npm install
+npm start
+# 打开 http://localhost:3000
+```
+
+首次启动会自动创建默认管理员账号 **admin / admin123456**，并打印在控制台。登录后请到「账号管理」修改密码。
+
+### 环境变量（可选，直接 `PORT=3001 npm start` 或写进 `.env` 后由进程管理器注入）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `3000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `ADMIN_USERNAME` | `admin` | 首次启动创建的管理员用户名 |
+| `ADMIN_PASSWORD` | `admin123456` | 首次启动创建的管理员密码 |
+| `SESSION_SECRET` | 首次启动自动生成并存库 | 会话 Cookie 签名密钥 |
+| `DATA_DIR` | `./data` | 数据库与上传文件存放目录 |
+| `MAX_UPLOAD_MB` | `200` | 单文件上传大小上限（MB） |
+
+## 页面说明
+
+| 页面 | 路径 | 说明 |
+| --- | --- | --- |
+| 消息管理 | `/messages` | 顶部 4 个概览卡（总数 / 待处理 / 处理中 / 已完成）；列表列：ID、来源、标题、消息内容、状态、备注、创建时间、更新时间。支持关键词搜索（输入即查）、按状态/来源筛选、重置筛选、新建、右侧滑出详情、编辑、删除、分页 |
+| 文件管理 | `/files` | 顶部 4 个概览卡（文件总数 / 上传文件 / 外部链接 / 占用空间）；列表列：ID、来源、标题、大小、链接、创建时间、更新时间。支持上传文件（自动生成下载链接）、登记外部链接、按来源筛选、复制链接、编辑/替换文件、删除 |
+| API Key 管理 | `/apikeys` | 顶部调用方式提示；创建、重命名、启用/停用、删除。完整 Key 只在创建时展示一次，数据库只存哈希 |
+| 账号管理 | `/account` | 单管理员账号：修改用户名、修改密码（需验证当前密码） |
+
+界面为后台管理风格：深色侧栏（分「数据管理 / 系统设置」两组）+ 顶栏面包屑 + 浅色内容区；窄屏自动收成图标轨道，手机端侧栏变为抽屉。支持键盘焦点样式、Esc 关闭弹窗/面板、`prefers-reduced-motion`。
+
+## 接口文档
+
+### 通用约定
+
+- 基础路径：`http://<host>:<port>/api`
+- 请求/响应均为 JSON（文件上传用 `multipart/form-data`）
+- 成功响应：`{ "ok": true, "data": ... }`
+- 失败响应：`{ "ok": false, "error": { "code": "...", "message": "..." } }`
+- 认证（消息、文件接口二选一）：
+  - `X-API-Key: <key>` 请求头（推荐）
+  - `Authorization: Bearer <key>`
+  - 已登录管理后台的 Cookie（页面内部使用）
+- 账号管理、API Key 管理接口**只接受后台登录会话**，API Key 无法调用
+
+### 概览统计接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/stats` | 消息与文件汇总：`messages.total`、`messages.byStatus[]`（status, c）、`files.total` / `uploaded` / `linked` / `totalSize`（字节） |
+
+### 消息接口
+
+字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` | integer | 否 | 自增主键，创建时不能指定 |
+| `source` | string(100) | 否 | 来源，如 Agent 名称 |
+| `title` | string(100) | 是 | 标题 |
+| `content` | text | 否 | 消息内容（纯文本，最长 1MB） |
+| `status` | string(100) | 否 | 状态，默认 `待处理`；常用值：待处理 / 处理中 / 已完成 / 已忽略 |
+| `note` | string(100) | 否 | 备注 |
+| `created_at` / `updated_at` | string | 只读 | 服务端生成的时间 |
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/messages` | 列表。查询参数：`page`（默认 1）、`pageSize`（默认 20，最大 500）、`q`（搜索标题/内容/来源/备注）、`source`（精确匹配）、`status`（精确匹配）。按 `id` 倒序 |
+| `GET` | `/api/messages/:id` | 单条详情 |
+| `POST` | `/api/messages` | 新建，返回 201 |
+| `PUT` / `PATCH` | `/api/messages/:id` | 更新，支持只传要改的字段 |
+| `DELETE` | `/api/messages/:id` | 删除 |
+
+```bash
+# 新建消息
+curl -X POST http://localhost:3000/api/messages \
+  -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
+  -d '{"source":"公众号Agent","title":"001号稿已发布","content":"正文…","status":"待处理","note":"待转载"}'
+
+# 查询：某来源、关键词、分页
+curl -H "X-API-Key: ib_xxx" "http://localhost:3000/api/messages?source=公众号Agent&q=发布&page=1&pageSize=20"
+
+# 只改状态
+curl -X PATCH http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx" \
+  -H "Content-Type: application/json" -d '{"status":"已完成"}'
+
+# 删除
+curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
+```
+
+### 文件接口
+
+字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `id` | integer | 否 | 自增主键 |
+| `title` | string(100) | 是 | 标题；上传文件时不传则取原文件名 |
+| `source` | string(100) | 否 | 来源，如 Agent 名称，默认空 |
+| `size` | integer | 否 | 大小（字节）；上传时由服务端自动取，外部链接可传 0 或不传 |
+| `url` | string(1000) | 是 | 链接。上传时自动生成 `/d/<随机名>.<扩展名>`；外部链接由调用方传入 |
+| `created_at` / `updated_at` | string | 只读 | 服务端生成的时间 |
+| `stored_name` | string | 只读 | 本地存储文件名，外部链接为 `null` |
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/files` | 列表。查询参数：`page`、`pageSize`、`q`（搜索标题/链接/来源）、`source`（精确匹配）。按 `id` 倒序 |
+| `GET` | `/api/files/:id` | 单个详情 |
+| `POST` | `/api/files` | 新建。`multipart/form-data`（`file` 文件 + 可选 `title`、`source`）上传文件；或 `application/json`（`title` + `url` [+ `source`、`size`]）登记外部链接 |
+| `PUT` / `PATCH` | `/api/files/:id` | 更新。JSON 改 `title`/`source`/`url`/`size`；或 `multipart/form-data` 传 `file` 替换文件本体（旧文件会被删除）；支持只传要改的字段 |
+| `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件 |
+
+```bash
+# 上传文件（自动生成下载链接）
+curl -X POST http://localhost:3000/api/files \
+  -H "X-API-Key: ib_xxx" \
+  -F "file=@./report.pdf" -F "title=周报" -F "source=周报Agent"
+
+# 登记外部链接
+curl -X POST http://localhost:3000/api/files \
+  -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
+  -d '{"title":"外部素材包","source":"素材Agent","url":"https://example.com/a.zip","size":1048576}'
+
+# 按来源筛选
+curl -H "X-API-Key: ib_xxx" "http://localhost:3000/api/files?source=素材Agent"
+
+# 只改标题
+curl -X PATCH http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx" \
+  -H "Content-Type: application/json" -d '{"title":"周报-终版"}'
+
+# 替换文件本体（保留 ID 和原标题，链接会变）
+curl -X PUT http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx" -F "file=@./report-v2.pdf"
+
+# 删除
+curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
+```
+
+**下载链接**：`GET /d/<文件名>`，不需要 API Key，链接本身即凭证（文件名是 32 位随机串，不可枚举）。删除或替换文件后旧链接立即失效（404）。如果部署在反向代理后面，接口返回的 `url` 是相对路径，调用方拼上服务地址即可。
+
+### 管理接口（仅后台会话 Cookie）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/account` | 当前账号信息 |
+| `PUT` | `/api/account` | `{ currentPassword, username?, newPassword? }` 修改用户名/密码 |
+| `GET` | `/api/apikeys` | Key 列表（不返回明文，只返回前缀） |
+| `POST` | `/api/apikeys` | `{ name }` 创建，响应里的 `key` 为完整 Key（仅此一次） |
+| `PATCH` | `/api/apikeys/:id` | `{ name?, enabled? }` 重命名 / 启用停用 |
+| `DELETE` | `/api/apikeys/:id` | 删除 |
+
+## 项目结构
+
+```
+info-bridge/
+├── package.json
+├── README.md
+├── .env.example
+├── data/                     # 运行时生成（已 gitignore）
+│   ├── info-bridge.db        # SQLite 数据库
+│   └── uploads/              # 上传的文件本体
+└── src/
+    ├── server.js             # 入口：中间件、静态资源、下载路由、错误处理
+    ├── db.js                 # SQLite 初始化与表结构
+    ├── auth.js               # 密码哈希、会话令牌、API Key 生成/校验
+    ├── routes/
+    │   ├── api.js            # 全部 JSON 接口 + 鉴权中间件
+    │   └── pages.js          # 登录/退出与 4 个页面路由
+    ├── views/                # EJS 模板（登录页 + 4 个页面 + 公共头尾）
+    └── public/               # style.css / app.js / favicon.svg
+```
+
+## 数据与备份
+
+- 所有数据都在 `data/` 目录：`info-bridge.db`（WAL 模式，同目录可能有 `-wal`/`-shm` 文件）和 `uploads/`。
+- 备份：停服后整目录拷贝，或在线用 `sqlite3 data/info-bridge.db ".backup backup.db"` 并同步 `uploads/`。
+- 重置：停服删除 `data/` 目录即可，下次启动会重新创建默认管理员。
+
+## 部署提示
+
+- 生产环境建议放在 Nginx/Caddy 等反向代理后面并启用 HTTPS（会话 Cookie 在 HTTPS 下更安全，当前未强制 `secure`，纯 HTTP 内网也能用）。
+- 必须修改默认密码 `admin123456`。
+- 提供给 Agent 的 Key 按用途分开发放，泄露后直接「停用」或「删除」即可失效。
+- 服务默认监听 `0.0.0.0`，只想本机访问可用 `HOST=127.0.0.1 npm start`。

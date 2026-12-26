@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>登录 · Info Bridge</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-body">
+  <main class="login-shell">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-logo" aria-hidden="true">IB</div>
+        <div>
+          <div class="brand-name">Info Bridge</div>
+          <div class="brand-sub">Agent 信息与文件中转控制台</div>
+        </div>
+      </div>
+      <form method="post" action="/login" class="login-form">
+        <% if (error) { %>
+          <div class="alert alert-error" role="alert"><%= error %></div>
+        <% } %>
+        <label class="field">
+          <span>用户名</span>
+          <input type="text" name="username" value="<%= username %>" autocomplete="username" required autofocus>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input type="password" name="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">登录控制台</button>
+      </form>
+    </div>
+    <p class="login-foot">Info Bridge · 多 Agent 消息与文件中转服务</p>
+  </main>
+</body>
+</html>

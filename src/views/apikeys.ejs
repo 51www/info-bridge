@@ -1,0 +1,45 @@
+<%- include('partials/head') %>
+
+<div class="page-head">
+  <div>
+    <h1>API Key 管理</h1>
+    <p class="page-sub">供各 Agent 调用消息、文件接口的凭证，通过请求头 <code>X-API-Key</code> 携带</p>
+  </div>
+  <div class="page-actions">
+    <button class="btn btn-primary" id="btn-new-key" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      创建 API Key
+    </button>
+  </div>
+</div>
+
+<div class="callout">
+  <svg class="callout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+  <div>
+    <strong>调用方式</strong>：请求头携带 <code>X-API-Key: &lt;你的 Key&gt;</code>（或 <code>Authorization: Bearer &lt;Key&gt;</code>），
+    即可调用 <code>/api/messages</code>、<code>/api/files</code>、<code>/api/stats</code>。完整 Key 只在创建时展示一次。
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-wrap">
+    <table class="table table-keys">
+      <thead>
+        <tr>
+          <th class="col-id">ID</th>
+          <th class="col-title">名称</th>
+          <th class="col-prefix">Key 前缀</th>
+          <th class="col-status">状态</th>
+          <th class="col-time">最近使用</th>
+          <th class="col-time">创建时间</th>
+          <th class="col-ops">操作</th>
+        </tr>
+      </thead>
+      <tbody id="key-tbody">
+        <tr><td colspan="7" class="empty">加载中…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<%- include('partials/foot') %>

@@ -1,0 +1,74 @@
+<%- include('partials/head') %>
+
+<div class="page-head">
+  <div>
+    <h1>文件管理</h1>
+    <p class="page-sub">Agent 之间交换的文件与外部链接，上传后自动生成可下载链接</p>
+  </div>
+  <div class="page-actions">
+    <button class="btn" id="btn-new-link" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      登记外部链接
+    </button>
+    <button class="btn btn-primary" id="btn-upload-file" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+      上传文件
+    </button>
+  </div>
+</div>
+
+<section class="stats" aria-label="文件概览">
+  <div class="stat-card">
+    <div class="stat-top"><span class="stat-label">文件总数</span><span class="stat-dot dot-neutral" aria-hidden="true"></span></div>
+    <div class="stat-value" id="stat-file-total">—</div>
+    <div class="stat-hint">上传 + 外部链接</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span class="stat-label">上传文件</span><span class="stat-dot dot-done" aria-hidden="true"></span></div>
+    <div class="stat-value" id="stat-file-uploaded">—</div>
+    <div class="stat-hint">存储在本服务</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span class="stat-label">外部链接</span><span class="stat-dot dot-progress" aria-hidden="true"></span></div>
+    <div class="stat-value" id="stat-file-linked">—</div>
+    <div class="stat-hint">仅登记 URL</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span class="stat-label">占用空间</span><span class="stat-dot dot-pending" aria-hidden="true"></span></div>
+    <div class="stat-value" id="stat-file-size">—</div>
+    <div class="stat-hint">按登记大小合计</div>
+  </div>
+</section>
+
+<div class="card">
+  <div class="toolbar">
+    <div class="search-box">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+      <input id="file-q" class="input search" type="search" placeholder="搜索标题 / 链接 / 来源" aria-label="搜索文件">
+    </div>
+    <input id="file-source" class="input source" type="text" placeholder="来源（精确匹配）" aria-label="按来源筛选">
+    <button class="btn btn-ghost" id="file-reset" type="button">重置筛选</button>
+  </div>
+  <div class="table-wrap">
+    <table class="table table-files">
+      <thead>
+        <tr>
+          <th class="col-id">ID</th>
+          <th class="col-source">来源</th>
+          <th class="col-title">标题</th>
+          <th class="col-size">大小</th>
+          <th class="col-url">链接</th>
+          <th class="col-time">创建时间</th>
+          <th class="col-time">更新时间</th>
+          <th class="col-ops">操作</th>
+        </tr>
+      </thead>
+      <tbody id="file-tbody">
+        <tr><td colspan="8" class="empty">加载中…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="pager" id="file-pager"></div>
+</div>
+
+<%- include('partials/foot') %>
