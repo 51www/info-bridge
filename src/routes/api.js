@@ -529,6 +529,10 @@ async function updateFile(req, res) {
     size = req.file.size;
     url = fileUrlFor(storedName);
     // 标题未传时保留原标题，不覆盖
+  } else if (existing.stored_name && url !== existing.url) {
+    // url 改成外链（如云盘公链）：记录转为外部文件，成功后删除服务器上的本地文件本体
+    oldStored = existing.stored_name;
+    storedName = null;
   }
 
   if (!title) return fail(res, 400, '标题（title）不能为空');

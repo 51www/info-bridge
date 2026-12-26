@@ -364,6 +364,17 @@ curl -X PUT http://localhost:3000/api/files/1 \
 - **旧文件本体立即删除，旧下载链接立即失效（404）**。已经发出去的旧链接需要重新下发。
 - 传了 `file` 又想同时改标题/来源，可一起带 `-F "title=..." -F "source=..."`。
 
+**把上传文件换成外部链接（JSON 改 `url`）**
+
+```bash
+curl -X PATCH http://localhost:3000/api/files/1 \
+  -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
+  -d '{"url":"https://my.feishu.cn/file/xxxx"}'
+```
+
+- 记录里的 `url` 会改成传入的新链接（≤1000 字），记录变为外部文件（`stored_name` 变 `null`）。
+- **服务器上的本地文件本体同时删除**，旧 `/d/<文件名>` 链接立即失效；之后下载走新链接。
+
 ### 4.6 下载文件
 
 ```
