@@ -101,6 +101,12 @@ export const SCHEMA_STATEMENTS = [
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS file_blobs (
+    stored_name TEXT PRIMARY KEY,
+    content     BLOB NOT NULL,
+    size        INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+  )`,
   'CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source)',
   'CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status)',
 ];
@@ -129,6 +135,39 @@ export async function getMeta(key) {
 
 export async function setMeta(key, value) {
   await run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
+}
+
+/* ---------------- 上传文件内容：直接存库，实例重建/重新部署都不丢 ---------------- */
+
+export async function putBlob(storedName, buf) {
+  await run(
+    'INSERT INTO file_blobs (stored_name, content, size, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(stored_name) DO UPDATE SET content = excluded.content, size = excluded.size',
+    [storedName, buf, buf.length, now()]
+  );
+}
+
+/** 读出文件内容；不存在返回 null */
+export async function getBlob(storedName) {
+  const row = await get('SELECT content FROM file_blobs WHERE stored_name = ?', [storedName]);
+  if (!row || row.content === null || row.content === undefined) return null;
+  return toBuffer(row.content);
+}
+
+export async function deleteBlob(storedName) {
+  await run('DELETE FROM file_blobs WHERE stored_name = ?', [storedName]);
+}
+
+/** 列出库中保存的文件名 */
+export async function listBlobNames() {
+  const rows = await all('SELECT stored_name FROM file_blobs ORDER BY stored_name');
+  return rows.map((r) => r.stored_name);
+}
+
+function toBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  return Buffer.from(String(value), 'utf8');
 }
 
 export default client;

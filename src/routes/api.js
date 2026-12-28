@@ -3,7 +3,7 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { all, get, run, batch, UPLOAD_DIR, now } from '../db.js';
+import { all, get, run, batch, UPLOAD_DIR, now, putBlob, getBlob, deleteBlob, listBlobNames } from '../db.js';
 import { createZip } from '../zip.js';
 import {
   verifyPassword,
@@ -17,7 +17,7 @@ import {
 const router = express.Router();
 
 export const SESSION_COOKIE = 'ib_session';
-const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 200);
+const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 20);
 
 /* ==================== 工具函数 ==================== */
 
@@ -113,17 +113,24 @@ export async function requireSession(req, res, next) {
 
 /* ==================== 上传配置 ==================== */
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 16);
-    cb(null, `${crypto.randomBytes(16).toString('hex')}${ext}`);
-  },
-});
-const upload = multer({ storage, limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 } });
+/* 上传文件先放内存，校验通过后写进数据库（file_blobs），实例重建/重新部署都不会丢 */
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 } });
 
-function removeStoredFile(storedName) {
+/** 生成随机存储名，保留原扩展名 */
+function newStoredName(originalname) {
+  const ext = path.extname(originalname || '').toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 16);
+  return `${crypto.randomBytes(16).toString('hex')}${ext}`;
+}
+
+/** 写入文件内容（同时清掉本地同名残留，避免旧实例文件被误用） */
+async function saveStoredFile(storedName, buf) {
+  await putBlob(storedName, buf);
+  fs.rm(path.join(UPLOAD_DIR, path.basename(storedName)), { force: true }, () => {});
+}
+
+async function removeStoredFile(storedName) {
   if (!storedName) return;
+  await deleteBlob(storedName);
   const p = path.join(UPLOAD_DIR, path.basename(storedName));
   fs.rm(p, { force: true }, () => {});
 }
@@ -412,15 +419,15 @@ router.get('/files/export', requireAnyAuth, async (req, res) => {
     let note;
     if (isLocal) {
       const stored = path.basename(r.stored_name);
-      const p = path.join(UPLOAD_DIR, stored);
-      if (fs.existsSync(p)) {
+      const content = await getBlob(stored);
+      if (content) {
         const ext = path.extname(stored).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 16);
         const base = safeZipName(r.title);
         let zipName = `${r.id}-${base}${ext}`;
         let n = 2;
         while (usedNames.has(zipName)) zipName = `${r.id}-${base}(${n++})${ext}`;
         usedNames.add(zipName);
-        entries.push({ name: zipName, data: fs.readFileSync(p), mtime: new Date() });
+        entries.push({ name: zipName, data: content, mtime: new Date() });
         packed++;
         note = `已打包：${zipName}`;
       } else {
@@ -465,7 +472,7 @@ router.get('/files/:id', requireAnyAuth, async (req, res) => {
   ok(res, row);
 });
 
-/** 兼容：无文件时 multer 直接跳过；有文件时上传到 UPLOAD_DIR */
+/** 兼容：无文件时 multer 直接跳过；有文件时内容先放内存 */
 const maybeUpload = (req, res, next) => {
   if (req.is('multipart/form-data')) return upload.single('file')(req, res, next);
   return next();
@@ -481,7 +488,7 @@ router.post('/files', requireAnyAuth, maybeUpload, async (req, res) => {
   let storedName = null;
 
   if (req.file) {
-    storedName = req.file.filename;
+    storedName = newStoredName(req.file.originalname);
     size = req.file.size;
     url = fileUrlFor(storedName);
     if (!title) title = Buffer.from(req.file.originalname, 'latin1').toString('utf8'); // multer 中文文件名编码修正
@@ -495,10 +502,9 @@ router.post('/files', requireAnyAuth, maybeUpload, async (req, res) => {
     ['来源（source）', source, 100],
     ['链接（url）', url, 1000],
   ]);
-  if (lenErr) {
-    removeStoredFile(storedName);
-    return fail(res, 400, lenErr);
-  }
+  if (lenErr) return fail(res, 400, lenErr);
+
+  if (req.file) await saveStoredFile(storedName, req.file.buffer);
 
   const t = now();
   const info = await run(
@@ -525,7 +531,7 @@ async function updateFile(req, res) {
 
   if (req.file) {
     oldStored = existing.stored_name;
-    storedName = req.file.filename;
+    storedName = newStoredName(req.file.originalname);
     size = req.file.size;
     url = fileUrlFor(storedName);
     // 标题未传时保留原标题，不覆盖
@@ -543,10 +549,9 @@ async function updateFile(req, res) {
     ['来源（source）', source, 100],
     ['链接（url）', url, 1000],
   ]);
-  if (lenErr) {
-    if (req.file) removeStoredFile(req.file.filename);
-    return fail(res, 400, lenErr);
-  }
+  if (lenErr) return fail(res, 400, lenErr);
+
+  if (req.file) await saveStoredFile(storedName, req.file.buffer);
 
   await run('UPDATE files SET title = ?, source = ?, size = ?, url = ?, stored_name = ?, updated_at = ? WHERE id = ?', [
     title,
@@ -557,7 +562,7 @@ async function updateFile(req, res) {
     now(),
     id,
   ]);
-  if (oldStored) removeStoredFile(oldStored);
+  if (oldStored && oldStored !== storedName) await removeStoredFile(oldStored);
   ok(res, await get('SELECT * FROM files WHERE id = ?', [id]));
 }
 
@@ -570,7 +575,7 @@ router.delete('/files/:id', requireAnyAuth, async (req, res) => {
   const row = await get('SELECT * FROM files WHERE id = ?', [id]);
   if (!row) return fail(res, 404, '文件不存在', 'NOT_FOUND');
   await run('DELETE FROM files WHERE id = ?', [id]);
-  if (row.stored_name) removeStoredFile(row.stored_name);
+  if (row.stored_name) await removeStoredFile(row.stored_name);
   ok(res, { id });
 });
 
@@ -600,11 +605,10 @@ router.get('/backup', requireSession, async (_req, res, next) => {
       },
       uploads: {},
     };
-    for (const name of fs.readdirSync(UPLOAD_DIR)) {
+    for (const name of await listBlobNames()) {
       if (!UPLOAD_FILE_RE.test(name)) continue;
-      const p = path.join(UPLOAD_DIR, name);
-      const st = fs.statSync(p);
-      if (st.isFile()) dump.uploads[name] = fs.readFileSync(p).toString('base64');
+      const buf = await getBlob(name);
+      if (buf) dump.uploads[name] = buf.toString('base64');
     }
     const stamp = now().replace(/[^0-9]/g, '').slice(0, 12);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -683,11 +687,9 @@ router.post('/restore', requireSession, (req, res, next) => {
 
       // 2) 上传文件：写入备份中的文件，删除备份里没有的旧文件
       const keep = new Set(uploads.map(([n]) => n));
-      for (const [name, buf] of uploads) fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
-      for (const existing of fs.readdirSync(UPLOAD_DIR)) {
-        if (keep.has(existing)) continue;
-        const p = path.join(UPLOAD_DIR, existing);
-        if (fs.statSync(p).isFile()) fs.rmSync(p, { force: true });
+      for (const [name, buf] of uploads) await putBlob(name, buf);
+      for (const existing of await listBlobNames()) {
+        if (!keep.has(existing)) await deleteBlob(existing);
       }
 
       ok(res, {

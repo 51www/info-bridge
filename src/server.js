@@ -1,7 +1,7 @@
 import './env.js';
 import express from 'express';
 import path from 'node:path';
-import { ROOT_DIR, UPLOAD_DIR, initDb, USING_TURSO, DB_TARGET } from './db.js';
+import { ROOT_DIR, UPLOAD_DIR, initDb, USING_TURSO, DB_TARGET, getBlob } from './db.js';
 import { initAuth } from './auth.js';
 import apiRouter from './routes/api.js';
 import pagesRouter from './routes/pages.js';
@@ -38,14 +38,26 @@ app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: false, limit: '2mb' }));
 app.use('/static', express.static(path.join(ROOT_DIR, 'src', 'public')));
 
-/* 上传文件下载：链接本身即凭证（随机文件名，不可枚举） */
-app.get('/d/:name', (req, res) => {
+/* 上传文件下载：链接本身即凭证（随机文件名，不可枚举）；内容存数据库，多实例/重启都可用 */
+app.get('/d/:name', async (req, res, next) => {
   const name = path.basename(req.params.name);
   if (!/^[a-f0-9]{32}(\.[a-z0-9]{1,16})?$/.test(name)) return res.status(404).send('文件不存在');
-  const filePath = path.join(UPLOAD_DIR, name);
-  res.sendFile(filePath, (err) => {
-    if (err && !res.headersSent) res.status(404).send('文件不存在');
-  });
+  try {
+    const buf = await getBlob(name);
+    if (buf) {
+      res.type(path.extname(name) || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${name}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(buf);
+    }
+    // 兼容旧数据：库里没有内容时回退到本地目录（实例重建后会不存在）
+    const filePath = path.join(UPLOAD_DIR, name);
+    return res.sendFile(filePath, (err) => {
+      if (err && !res.headersSent) res.status(404).send('文件不存在');
+    });
+  } catch (e) {
+    return next(e);
+  }
 });
 
 app.use('/api', apiRouter);
@@ -67,7 +79,7 @@ app.use((err, req, res, _next) => {
   if (err?.code === 'LIMIT_FILE_SIZE') {
     status = 413;
     code = 'FILE_TOO_LARGE';
-    message = `文件超过大小限制（最大 ${process.env.MAX_UPLOAD_MB || 200} MB）`;
+    message = `文件超过大小限制（最大 ${process.env.MAX_UPLOAD_MB || 20} MB）`;
   } else if (err?.type === 'entity.parse.failed') {
     status = 400;
     code = 'INVALID_JSON';
