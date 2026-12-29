@@ -25,7 +25,7 @@ Info Bridge 对外提供两类能力：
 | 能力 | 说明 |
 | --- | --- |
 | 消息 | 多个 Agent 之间传递结构化消息（来源、标题、内容、状态、备注），支持增删改查、搜索、筛选 |
-| 文件 | 上传文件到服务生成下载链接，或仅登记外部 URL，统一管理文件元信息 |
+| 文件 | 上传文件到服务生成下载链接（可设为固定链接），或仅登记外部 URL，统一管理文件元信息与 `app_type` 应用类型 |
 
 **Base URL**：`http://<你的服务地址>:<端口>`，本地默认 `http://localhost:3000`。下文示例统一用 `http://localhost:3000`。
 
@@ -99,7 +99,7 @@ curl "http://localhost:3000/api/messages?status=待处理&pageSize=10" \
 
 ### 2.5 资源 ID
 
-资源 ID 为正整数；路径中的 ID 必须为纯数字，否则返回 400 `BAD_REQUEST`（`ID 不合法`）。
+资源 ID 为正整数；`/api/*` 路径中的 ID 必须为纯数字，否则返回 400 `BAD_REQUEST`（`ID 不合法`）。文件下载路径 `/d/<文件名>` 与固定链接 `/p/<token>` 使用随机串，不是资源 ID，详见第 4 节。
 
 ---
 
@@ -240,7 +240,7 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 
 支持两种登记方式：
 
-1. **上传文件**：文件本体保存到服务端 `data/uploads/`，自动生成下载链接 `url` 和大小 `size`。
+1. **上传文件**：文件内容保存到服务端数据库（`file_blobs` 表，重启/多实例不丢失），自动生成当前下载链接 `url` 和大小 `size`；可另设为固定链接 `permalink`。
 2. **登记外部链接**：只保存你提供的 `url`（文件仍在别处），适合引用网盘 / CDN 上的文件。
 
 ### 4.1 字段说明
@@ -257,7 +257,7 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `permalink` | string \| null | 只读 | — | 固定链接形如 `/p/<32位随机串>`；未设为固定时为 `null`。**固定链接在替换文件、改扩展名、本地文件换成外链后均保持不变** |
 | `created_at` | string | 只读 | — | 创建时间 |
 | `updated_at` | string | 只读 | — | 更新时间 |
-| `stored_name` | string \| null | 只读 | — | 本地存储文件名；外部链接为 `null` |
+| `stored_name` | string \| null | 只读 | — | 服务端存储文件名（`file_blobs` 主键）；外部链接为 `null` |
 
 ### 4.2 接口列表
 
@@ -438,7 +438,7 @@ curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
 # => {"ok":true,"data":{"id":1}}
 ```
 
-- 上传的文件会同时删除服务器上的文件本体；外部链接只删记录。
+- 上传的文件会同时删除服务端存储的文件内容（`file_blobs`）；外部链接只删记录。
 - 删除后通过该 `id` 查询、`/d/` 下载或固定链接 `/p/` 下载均返回 `404`。
 
 ---
@@ -521,8 +521,8 @@ curl http://localhost:3000/api/stats -H "X-API-Key: ib_xxx"
 | `POST` | `/api/apikeys` | 创建 Key：`{ name }`，响应中 `key` 为完整 Key（仅此一次） |
 | `PATCH` | `/api/apikeys/:id` | 修改 Key：`{ name?, enabled? }`，`enabled: false` 即停用 |
 | `DELETE` | `/api/apikeys/:id` | 删除 Key |
-| `GET` | `/api/backup` | 下载全量备份（单个 JSON：管理员账号、API Key、消息、文件记录 + 已上传文件 base64） |
-| `POST` | `/api/restore` | 上传备份恢复数据：`multipart/form-data`，字段 `file` 为备份 JSON；整表替换并还原上传文件（不可撤销） |
+| `GET` | `/api/backup` | 下载全量备份（单个 JSON：管理员账号、API Key、消息、文件记录（含 `app_type`、`fixed` 与固定链接 token）+ 已上传文件 base64） |
+| `POST` | `/api/restore` | 上传备份恢复数据：`multipart/form-data`，字段 `file` 为备份 JSON；整表替换并还原上传文件，文件记录中的 `app_type` 与固定链接保留（不可撤销） |
 
 登录 / 退出（表单提交）：
 
@@ -579,11 +579,13 @@ export const ib = {
     if (meta.title) form.append('title', meta.title);
     if (meta.source) form.append('source', meta.source);
     if (meta.app_type) form.append('app_type', meta.app_type);
+    if (meta.fixed) form.append('fixed', '1');
     return request('POST', '/api/files', { form });
   },
   registerLink: (info) => request('POST', '/api/files', { json: info }),
   listFiles: (query) => request('GET', '/api/files', { query }),
   updateFile: (id, patch) => request('PATCH', `/api/files/${id}`, { json: patch }),
+  setFixed: (id, fixed) => request('PATCH', `/api/files/${id}`, { json: { fixed } }),
   deleteFile: (id) => request('DELETE', `/api/files/${id}`),
   downloadUrl: (file) => new URL(file.permalink || file.url, BASE).href,
 
@@ -641,16 +643,22 @@ check(requests.patch(f"{BASE}/api/messages/{msg['id']}", headers=HEADERS,
 with open("report.pdf", "rb") as f:
     file_row = check(requests.post(f"{BASE}/api/files", headers=HEADERS,
                                    files={"file": ("report.pdf", f, "application/pdf")},
-                                   data={"title": "周报", "source": "示例脚本"}))
+                                   data={"title": "周报", "source": "示例脚本", "app_type": "公众号"}))
 print("下载链接:", BASE + file_row["url"])
 
-# 下载文件（无需 Key）
-r = requests.get(BASE + file_row["url"])
+# 设为固定链接（之后替换文件，permalink 不变）
+file_row = check(requests.patch(f"{BASE}/api/files/{file_row['id']}", headers=HEADERS,
+                                json={"fixed": True}))
+print("固定链接:", BASE + file_row["permalink"])
+
+# 下载文件（无需 Key；固定链接优先使用 permalink）
+share_url = file_row["permalink"] or file_row["url"]
+r = requests.get(BASE + share_url)
 print("下载状态:", r.status_code, "字节数:", len(r.content))
 
 # 登记外部链接
 link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
-    "title": "外部素材包", "source": "示例脚本", "url": "https://example.com/a.zip", "size": 1048576,
+    "title": "外部素材包", "source": "示例脚本", "app_type": "飞书", "url": "https://example.com/a.zip", "size": 1048576,
 }))
 ```
 
@@ -663,9 +671,11 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 | 单条消息 | `curl $BASE/api/messages/1 -H "X-API-Key: $KEY"` |
 | 改消息 | `curl -X PATCH $BASE/api/messages/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"status":"已完成"}'` |
 | 删消息 | `curl -X DELETE $BASE/api/messages/1 -H "X-API-Key: $KEY"` |
-| 上传文件 | `curl -X POST $BASE/api/files -H "X-API-Key: $KEY" -F "file=@./a.pdf" -F "title=标题" -F "source=来源"` |
-| 登记链接 | `curl -X POST $BASE/api/files -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"title":"标题","url":"https://..."}'` |
+| 上传文件 | `curl -X POST $BASE/api/files -H "X-API-Key: $KEY" -F "file=@./a.pdf" -F "title=标题" -F "source=来源" -F "app_type=公众号"` |
+| 登记链接 | `curl -X POST $BASE/api/files -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"title":"标题","app_type":"飞书","url":"https://..."}'` |
 | 文件列表 | `curl "$BASE/api/files?source=来源" -H "X-API-Key: $KEY"` |
+| 按应用类型筛选 | `curl "$BASE/api/files?app_type=公众号" -H "X-API-Key: $KEY"` |
+| 改应用类型 | `curl -X PATCH $BASE/api/files/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"app_type":"公众号"}'` |
 | 替换文件 | `curl -X PUT $BASE/api/files/1 -H "X-API-Key: $KEY" -F "file=@./new.pdf"` |
 | 设为固定链接 | `curl -X PATCH $BASE/api/files/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"fixed":true}'` |
 | 取消固定链接 | `curl -X PATCH $BASE/api/files/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"fixed":false}'` |
@@ -695,7 +705,7 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 
 | HTTP | code | 含义 | 常见 `message` |
 | --- | --- | --- | --- |
-| 400 | `BAD_REQUEST` | 参数校验失败 | `标题（title）不能为空`、`请上传文件，或填写外部链接（url）`、`ID 不合法`、`没有可更新的字段（…）`、`来源（source） 长度不能超过 100 个字符（当前 101）` |
+| 400 | `BAD_REQUEST` | 参数校验失败 | `标题（title）不能为空`、`请上传文件，或填写外部链接（url）`、`ID 不合法`、`没有可更新的字段（…）`、`来源（source） 长度不能超过 100 个字符（当前 101）`、`应用类型（app_type） 长度不能超过 100 个字符（当前 101）` |
 | 400 | `INVALID_JSON` | 请求体不是合法 JSON | `请求体不是合法的 JSON` |
 | 401 | `UNAUTHORIZED` | 缺少凭证 / 会话失效 / 用 Key 调管理接口 | `未登录或 API Key 缺失`、`请先登录管理后台` |
 | 401 | `INVALID_API_KEY` | Key 不存在或已停用 | `API Key 无效或已停用` |
@@ -714,6 +724,7 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 - **`url` 是相对路径**：上传接口返回的 `/d/...`、固定链接 `/p/...` 需拼接服务地址后才能被外部直接访问；若服务部署在反向代理/域名下，请按对外地址拼接。
 - **更新是部分更新**：`PATCH` 只改传入的字段；传空字符串 `""` 表示把该字段清空（`title` 不允许清空）。
 - **上传文件替换会删旧文件**：确认新文件无误再替换；如需保留旧链接，请先设为固定链接并使用 `permalink`，或新建一条文件记录而不是替换。
+- **应用类型 `app_type`**：自由文本（默认空字符串，≤100 字），创建、更新、上传、登记外链均可传；列表按 `app_type` 精确筛选，关键词 `q` 会同时模糊匹配 `title` / `url` / `source` / `app_type`。
 - **接口无速率限制**：批量写入请自行控制并发；列表分页建议 `pageSize` 不超过 100，避免单次响应过大。
 - **状态值自由文本**：`status` 不限枚举，后台筛选下拉只内置 4 个常用值；自定义状态在列表页会以默认灰色徽章显示，按 `status` 参数仍可精确筛选。
 - **时区**：`created_at` / `updated_at` 为服务器本地时间（默认 Asia/Shanghai），非 UTC。
