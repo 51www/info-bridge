@@ -431,7 +431,7 @@
   /* ==================== 文件管理 ==================== */
 
   function initFiles() {
-    const state = { page: 1, pageSize: 20, q: '', source: '', selected: new Set(), pageIds: [] };
+    const state = { page: 1, pageSize: 20, q: '', source: '', appType: '', selected: new Set(), pageIds: [] };
     const tbody = $('#file-tbody');
     const pager = $('#file-pager');
     const checkAll = $('#file-check-all');
@@ -504,12 +504,13 @@
       const params = new URLSearchParams({ page: state.page, pageSize: state.pageSize });
       if (state.q) params.set('q', state.q);
       if (state.source) params.set('source', state.source);
+      if (state.appType) params.set('app_type', state.appType);
       try {
         const data = await api('GET', '/api/files?' + params.toString());
         render(data);
       } catch (e) {
         state.pageIds = [];
-        emptyState(tbody, 9, '加载失败', e.message);
+        emptyState(tbody, 10, '加载失败', e.message);
         updateExportState();
       }
       loadStats();
@@ -517,10 +518,10 @@
 
     function render(data) {
       tbody.innerHTML = '';
-      const filtered = !!(state.q || state.source);
+      const filtered = !!(state.q || state.source || state.appType);
       state.pageIds = data.items.map((i) => i.id);
       if (!data.items.length) {
-        emptyState(tbody, 9,
+        emptyState(tbody, 10,
           filtered ? '没有符合条件的文件' : '还没有文件',
           filtered ? '调整筛选条件，或点击「重置筛选」查看全部' : '点击右上角「上传文件」或「登记外部链接」开始');
         pager.innerHTML = '';
@@ -529,8 +530,12 @@
       }
       for (const row of data.items) {
         const isLocal = row.url.startsWith('/d/');
-        const href = fullUrl(row.url);
-        const linkEl = h('a', { href, target: '_blank', rel: 'noopener', class: 'cell-mono', title: row.url }, isLocal ? row.url.replace(/^\/d\//, '').slice(0, 12) + '…' : row.url);
+        const sharePath = row.permalink || row.url;
+        const href = fullUrl(sharePath);
+        const linkLabel = row.permalink
+          ? 'p/' + row.permalink.slice(3, 11) + '…'
+          : isLocal ? row.url.replace(/^\/d\//, '').slice(0, 12) + '…' : row.url;
+        const linkEl = h('a', { href, target: '_blank', rel: 'noopener', class: 'cell-mono', title: sharePath }, linkLabel);
         const tr = h('tr', null,
           h('td', { class: 'col-check-cell' }, h('input', {
             type: 'checkbox', class: 'row-check', checked: state.selected.has(row.id), 'aria-label': `选择文件 #${row.id}`,
@@ -538,13 +543,20 @@
           })),
           h('td', { class: 'cell-mono' }, '#' + row.id),
           h('td', { title: row.source }, row.source || h('span', { class: 'cell-empty' }, '—')),
+          h('td', { title: row.app_type }, row.app_type || h('span', { class: 'cell-empty' }, '—')),
           h('td', { class: 'cell-strong', title: row.title }, row.title),
           h('td', { class: 'cell-muted' }, formatSize(row.size)),
-          h('td', { title: row.url }, linkEl),
+          h('td', { title: sharePath },
+            h('div', { class: 'link-cell' },
+              row.fixed ? h('span', { class: 'badge badge-fixed', title: '固定链接：替换文件后链接不变' }, '固定') : null,
+              linkEl
+            )
+          ),
           h('td', { class: 'cell-time' }, row.created_at),
           h('td', { class: 'cell-time' }, row.updated_at),
           h('td', { class: 'col-ops-cell' }, h('div', { class: 'ops' },
-            h('button', { class: 'op-btn', type: 'button', onClick: () => copyAndToast(href, '链接已复制') }, '复制链接'),
+            h('button', { class: 'op-btn', type: 'button', onClick: () => copyAndToast(href, row.permalink ? '固定链接已复制' : '链接已复制') }, '复制链接'),
+            h('button', { class: 'op-btn', type: 'button', onClick: () => toggleFixed(row) }, row.fixed ? '取消固定' : '设为固定'),
             h('button', { class: 'op-btn', type: 'button', onClick: () => openFileEdit(row) }, '编辑'),
             h('button', { class: 'op-btn danger', type: 'button', onClick: () => deleteFile(row) }, '删除')
           ))
@@ -560,9 +572,26 @@
       toast(ok ? msg : '复制失败，请手动复制', !ok);
     }
 
+    async function toggleFixed(row) {
+      if (row.fixed) {
+        const yes = await confirmDialog(
+          '取消固定链接',
+          `取消后，文件 #${row.id}「${row.title}」的固定链接将立即失效（404），恢复为普通链接。确定吗？`,
+          '取消固定'
+        );
+        if (!yes) return;
+      }
+      try {
+        const updated = await api('PATCH', '/api/files/' + row.id, { fixed: !row.fixed });
+        toast(updated.fixed ? '已设为固定链接，替换文件后链接不变' : '已取消固定链接');
+        load();
+      } catch (e) { toast(e.message, true); }
+    }
+
     function openUpload() {
       const fFile = h('input', { type: 'file' });
       const fSource = h('input', { type: 'text', maxLength: 100, placeholder: '如：公众号Agent / 素材Agent（选填）' });
+      const fAppType = h('input', { type: 'text', maxLength: 100, placeholder: '如：公众号 / 飞书 / 内部系统（选填）' });
       const fTitle = h('input', { type: 'text', maxLength: 100, placeholder: '留空则使用文件名' });
       const errBox = h('div', { class: 'alert alert-error', role: 'alert', style: 'display:none' });
       let m;
@@ -573,6 +602,7 @@
         fd.append('file', fFile.files[0]);
         if (fTitle.value.trim()) fd.append('title', fTitle.value.trim());
         if (fSource.value.trim()) fd.append('source', fSource.value.trim());
+        if (fAppType.value.trim()) fd.append('app_type', fAppType.value.trim());
         try {
           await api('POST', '/api/files', fd);
           m.close();
@@ -588,9 +618,10 @@
         body: h('div', { class: 'form' },
           h('label', { class: 'field' }, h('span', null, '选择文件 ', h('em', { class: 'req' }, '*')), fFile),
           h('div', { class: 'form-grid' },
-            h('label', { class: 'field' }, h('span', null, '来源 ', h('span', { class: 'field-hint' }, '选填，最多 100 字')), fSource),
-            h('label', { class: 'field' }, h('span', null, '标题 ', h('span', { class: 'field-hint' }, '留空默认取文件名')), fTitle)
+            h('label', { class: 'field' }, h('span', null, '应用类型 ', h('span', { class: 'field-hint' }, '选填，最多 100 字')), fAppType),
+            h('label', { class: 'field' }, h('span', null, '来源 ', h('span', { class: 'field-hint' }, '选填，最多 100 字')), fSource)
           ),
+          h('label', { class: 'field' }, h('span', null, '标题 ', h('span', { class: 'field-hint' }, '留空默认取文件名')), fTitle),
           errBox
         ),
         footer: [
@@ -604,12 +635,13 @@
     function openLinkCreate() {
       const fTitle = h('input', { type: 'text', maxLength: 100, placeholder: '文件标题（必填）' });
       const fSource = h('input', { type: 'text', maxLength: 100, placeholder: '如：公众号Agent / 素材Agent（选填）' });
+      const fAppType = h('input', { type: 'text', maxLength: 100, placeholder: '如：公众号 / 飞书 / 内部系统（选填）' });
       const fUrl = h('input', { type: 'url', maxLength: 1000, placeholder: 'https://… 外部文件链接' });
       const errBox = h('div', { class: 'alert alert-error', role: 'alert', style: 'display:none' });
       let m;
       const submitBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '登记');
       const submit = () => withBusy(submitBtn, async () => {
-        const payload = { title: fTitle.value.trim(), source: fSource.value.trim(), url: fUrl.value.trim() };
+        const payload = { title: fTitle.value.trim(), source: fSource.value.trim(), app_type: fAppType.value.trim(), url: fUrl.value.trim() };
         if (!payload.title) { errBox.textContent = '请填写标题'; errBox.style.display = ''; return; }
         if (!payload.url) { errBox.textContent = '请填写链接'; errBox.style.display = ''; return; }
         try {
@@ -626,9 +658,10 @@
         title: '登记外部链接',
         body: h('div', { class: 'form' },
           h('div', { class: 'form-grid' },
-            h('label', { class: 'field' }, h('span', null, '标题 ', h('em', { class: 'req' }, '*')), fTitle),
+            h('label', { class: 'field' }, h('span', null, '应用类型 ', h('span', { class: 'field-hint' }, '选填')), fAppType),
             h('label', { class: 'field' }, h('span', null, '来源 ', h('span', { class: 'field-hint' }, '选填')), fSource)
           ),
+          h('label', { class: 'field' }, h('span', null, '标题 ', h('em', { class: 'req' }, '*')), fTitle),
           h('label', { class: 'field' }, h('span', null, '链接 ', h('em', { class: 'req' }, '*')), fUrl),
           errBox
         ),
@@ -644,8 +677,10 @@
     function openFileEdit(row) {
       const fTitle = h('input', { type: 'text', maxLength: 100, value: row.title });
       const fSource = h('input', { type: 'text', maxLength: 100, value: row.source || '', placeholder: '文件来源（选填）' });
+      const fAppType = h('input', { type: 'text', maxLength: 100, value: row.app_type || '', placeholder: '应用类型（选填）' });
       const fUrl = h('input', { type: 'text', maxLength: 1000, value: row.url });
       const fFile = h('input', { type: 'file' });
+      const fFixed = h('input', { type: 'checkbox', checked: !!row.fixed });
       const errBox = h('div', { class: 'alert alert-error', role: 'alert', style: 'display:none' });
       let m;
       const submitBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '保存');
@@ -654,6 +689,8 @@
         const fd = new FormData();
         fd.append('title', fTitle.value.trim());
         fd.append('source', fSource.value.trim());
+        fd.append('app_type', fAppType.value.trim());
+        fd.append('fixed', fFixed.checked ? '1' : '0');
         if (fFile.files.length) {
           fd.append('file', fFile.files[0]);
         } else {
@@ -677,8 +714,17 @@
             h('label', { class: 'field' }, h('span', null, '标题 ', h('em', { class: 'req' }, '*')), fTitle),
             h('label', { class: 'field' }, h('span', null, '来源'), fSource)
           ),
+          h('label', { class: 'field' }, h('span', null, '应用类型'), fAppType),
           h('label', { class: 'field' }, h('span', null, '链接'), fUrl),
-          h('label', { class: 'field' }, h('span', null, '替换文件 ', h('span', { class: 'field-hint' }, '选填；选择新文件后将替换原文件并自动更新链接与大小')), fFile),
+          h('label', { class: 'field' }, h('span', null, '替换文件 ', h('span', { class: 'field-hint' }, '选填；选择新文件后将替换原文件并自动更新大小与普通链接（固定链接不受影响）')), fFile),
+          h('label', { class: 'field' },
+            h('span', { class: 'checkbox-line' }, fFixed, '设为固定链接'),
+            h('span', { class: 'field-hint' },
+              row.fixed
+                ? `当前固定链接：${row.permalink}（替换文件、改成外链后仍不变）`
+                : '勾选后生成固定链接 /p/<随机串>；之后替换文件或改成外链，链接都不变'
+            )
+          ),
           errBox
         ),
         footer: [
@@ -690,7 +736,7 @@
     }
 
     async function deleteFile(row) {
-      const yes = await confirmDialog('删除文件', `确定删除文件 #${row.id}「${row.title}」吗？${row.url.startsWith('/d/') ? '已上传的文件本体也会一并删除。' : ''}`);
+      const yes = await confirmDialog('删除文件', `确定删除文件 #${row.id}「${row.title}」吗？${row.url.startsWith('/d/') ? '已上传的文件本体也会一并删除。' : ''}${row.fixed ? '固定链接也会立即失效。' : ''}`);
       if (!yes) return;
       try {
         await api('DELETE', '/api/files/' + row.id);
@@ -703,6 +749,7 @@
     const applyFilters = () => {
       state.q = $('#file-q').value.trim();
       state.source = $('#file-source').value.trim();
+      state.appType = $('#file-app-type').value.trim();
       state.page = 1;
       load();
     };
@@ -711,9 +758,11 @@
     $('#btn-new-link').addEventListener('click', openLinkCreate);
     $('#file-q').addEventListener('input', debounce(applyFilters, 300));
     $('#file-source').addEventListener('input', debounce(applyFilters, 300));
+    $('#file-app-type').addEventListener('input', debounce(applyFilters, 300));
     $('#file-reset').addEventListener('click', () => {
       $('#file-q').value = '';
       $('#file-source').value = '';
+      $('#file-app-type').value = '';
       applyFilters();
     });
 

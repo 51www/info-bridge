@@ -1,7 +1,7 @@
 import './env.js';
 import express from 'express';
 import path from 'node:path';
-import { ROOT_DIR, UPLOAD_DIR, initDb, USING_TURSO, DB_TARGET, getBlob } from './db.js';
+import { ROOT_DIR, UPLOAD_DIR, initDb, USING_TURSO, DB_TARGET, get, getBlob } from './db.js';
 import { initAuth } from './auth.js';
 import apiRouter from './routes/api.js';
 import pagesRouter from './routes/pages.js';
@@ -55,6 +55,38 @@ app.get('/d/:name', async (req, res, next) => {
     return res.sendFile(filePath, (err) => {
       if (err && !res.headersSent) res.status(404).send('文件不存在');
     });
+  } catch (e) {
+    return next(e);
+  }
+});
+
+/* 固定链接：/p/<token> 始终解析到该记录当前的内容；替换文件、换扩展名、转外链后链接都不变
+   本地文件直接返回最新本体，外部链接 302 跳转到当前 url；取消固定或删除记录后立即 404 */
+app.get('/p/:token', async (req, res, next) => {
+  const token = String(req.params.token || '');
+  if (!/^[a-f0-9]{32}$/.test(token)) return res.status(404).send('文件不存在');
+  try {
+    const row = await get('SELECT url, stored_name FROM files WHERE fixed_token = ? AND fixed = 1', [token]);
+    if (!row) return res.status(404).send('文件不存在');
+    // 固定链接指向的内容会随更新变化，禁止浏览器 / 代理缓存旧内容
+    res.setHeader('Cache-Control', 'no-store');
+    const stored = row.stored_name ? path.basename(row.stored_name) : '';
+    if (stored) {
+      const buf = await getBlob(stored);
+      if (buf) {
+        res.type(path.extname(stored) || path.extname(String(row.url || '')) || 'application/octet-stream');
+        res.setHeader('Content-Disposition', `inline; filename="${stored}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.send(buf);
+      }
+      // 兼容旧数据：库里没有内容时回退到本地目录
+      const filePath = path.join(UPLOAD_DIR, stored);
+      return res.sendFile(filePath, (err) => {
+        if (err && !res.headersSent) res.status(404).send('文件不存在');
+      });
+    }
+    if (row.url) return res.redirect(302, row.url);
+    return res.status(404).send('文件不存在');
   } catch (e) {
     return next(e);
   }

@@ -39,7 +39,7 @@ npm start
 | 页面 | 路径 | 说明 |
 | --- | --- | --- |
 | 消息管理 | `/messages` | 顶部 4 个概览卡（总数 / 待处理 / 处理中 / 已完成）；列表列：ID、来源、标题、消息内容、状态、备注、创建时间、更新时间。支持关键词搜索（输入即查）、按状态/来源筛选、重置筛选、新建、右侧滑出详情、编辑、删除、分页 |
-| 文件管理 | `/files` | 顶部 4 个概览卡（文件总数 / 上传文件 / 外部链接 / 占用空间）；列表列：勾选、ID、来源、标题、大小、链接、创建时间、更新时间。支持上传文件（自动生成下载链接）、登记外部链接、按来源筛选、复制链接、编辑/替换文件、删除；**勾选文件（可全选当前页）→「批量导出」打包成 zip 下载**（外部链接不打包，汇总在 zip 内的 `导出清单.txt`） |
+| 文件管理 | `/files` | 顶部 4 个概览卡（文件总数 / 上传文件 / 外部链接 / 占用空间）；列表列：勾选、ID、来源、应用类型、标题、大小、链接、创建时间、更新时间。支持上传文件（自动生成下载链接）、登记外部链接、按来源/应用类型筛选、复制链接、**设置 / 取消固定链接**（`/p/<随机串>`，替换文件、改外链后链接不变）、编辑/替换文件、删除；**勾选文件（可全选当前页）→「批量导出」打包成 zip 下载**（外部链接不打包，汇总在 zip 内的 `导出清单.txt`） |
 | API Key 管理 | `/apikeys` | 顶部调用方式提示；创建、重命名、启用/停用、删除。完整 Key 只在创建时展示一次，数据库只存哈希 |
 | 账号管理 | `/account` | 单管理员账号：修改用户名、修改密码（需验证当前密码） |
 
@@ -113,19 +113,23 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `id` | integer | 否 | 自增主键 |
 | `title` | string(100) | 是 | 标题；上传文件时不传则取原文件名 |
 | `source` | string(100) | 否 | 来源，如 Agent 名称，默认空 |
+| `app_type` | string(100) | 否 | 应用类型，如 公众号 / 飞书 / 内部系统，默认空 |
 | `size` | integer | 否 | 大小（字节）；上传时由服务端自动取，外部链接可传 0 或不传 |
-| `url` | string(1000) | 是 | 链接。上传时自动生成 `/d/<随机名>.<扩展名>`；外部链接由调用方传入 |
+| `url` | string(1000) | 是 | 当前链接。上传时自动生成 `/d/<随机名>.<扩展名>`，替换文件后会变化；外部链接由调用方传入 |
+| `fixed` | boolean | 否 | 是否设为固定链接，默认 `false`；创建、更新时均可传 |
+| `permalink` | string \| null | 只读 | 固定链接 `/p/<32位随机串>`，未设为固定时为 `null`；替换文件、换扩展名、转外链后保持不变 |
 | `created_at` / `updated_at` | string | 只读 | 服务端生成的时间 |
 | `stored_name` | string | 只读 | 本地存储文件名，外部链接为 `null` |
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/files` | 列表。查询参数：`page`、`pageSize`、`q`（搜索标题/链接/来源）、`source`（精确匹配）。按 `id` 倒序 |
+| `GET` | `/api/files` | 列表。查询参数：`page`、`pageSize`、`q`（搜索标题/链接/来源/应用类型）、`source`（精确匹配）、`app_type`（应用类型，精确匹配）。按 `id` 倒序 |
 | `GET` | `/api/files/:id` | 单个详情 |
-| `POST` | `/api/files` | 新建。`multipart/form-data`（`file` 文件 + 可选 `title`、`source`）上传文件；或 `application/json`（`title` + `url` [+ `source`、`size`]）登记外部链接 |
-| `PUT` / `PATCH` | `/api/files/:id` | 更新。JSON 改 `title`/`source`/`url`/`size`；或 `multipart/form-data` 传 `file` 替换文件本体（旧文件会被删除）；支持只传要改的字段 |
-| `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件 |
-| `GET` | `/api/files/export?ids=1,2,3` | 批量导出：选中的文件打包成 zip 下载（已上传文件放本体，外部链接写进 zip 内的 `导出清单.txt`） |
+| `POST` | `/api/files` | 新建。`multipart/form-data`（`file` 文件 + 可选 `title`、`source`、`app_type`）上传文件；或 `application/json`（`title` + `url` [+ `source`、`app_type`、`size`]）登记外部链接 |
+| `PUT` / `PATCH` | `/api/files/:id` | 更新。JSON 改 `title`/`source`/`app_type`/`url`/`size`/`fixed`；或 `multipart/form-data` 传 `file` 替换文件本体（旧文件会被删除，固定链接不受影响）；支持只传要改的字段 |
+| `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件；固定链接同时失效 |
+| `GET` | `/api/files/export?ids=1,2,3` | 批量导出：选中的文件打包成 zip 下载（已上传文件放本体，外部链接写进 zip 内的 `导出清单.txt`，固定链接也会列入清单） |
+| `GET` | `/p/:token`（非 `/api` 前缀） | 固定链接下载：始终返回记录当前最新内容（本地文件直接返回，外链 302 跳转），无需凭证 |
 
 ```bash
 # 上传文件（自动生成下载链接）
@@ -138,21 +142,25 @@ curl -X POST http://localhost:3000/api/files \
   -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
   -d '{"title":"外部素材包","source":"素材Agent","url":"https://example.com/a.zip","size":1048576}'
 
-# 按来源筛选
-curl -H "X-API-Key: ib_xxx" "http://localhost:3000/api/files?source=素材Agent"
+# 按来源 / 应用类型筛选
+curl -H "X-API-Key: ib_xxx" "http://localhost:3000/api/files?source=素材Agent&app_type=公众号"
 
 # 只改标题
 curl -X PATCH http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx" \
   -H "Content-Type: application/json" -d '{"title":"周报-终版"}'
 
-# 替换文件本体（保留 ID 和原标题，链接会变）
+# 设为固定链接（生成 permalink，之后替换文件链接不变；传 false 取消）
+curl -X PATCH http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx" \
+  -H "Content-Type: application/json" -d '{"fixed":true}'
+
+# 替换文件本体（保留 ID 和原标题；普通链接会变，固定链接 permalink 不变）
 curl -X PUT http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx" -F "file=@./report-v2.pdf"
 
 # 删除
 curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
 ```
 
-**下载链接**：`GET /d/<文件名>`，不需要 API Key，链接本身即凭证（文件名是 32 位随机串，不可枚举）。删除或替换文件后旧链接立即失效（404）。如果部署在反向代理后面，接口返回的 `url` 是相对路径，调用方拼上服务地址即可。
+**下载链接**：`GET /d/<文件名>`，不需要 API Key，链接本身即凭证（文件名是 32 位随机串，不可枚举）。删除或替换文件后旧链接立即失效（404）。需要长期不变的链接时给文件设置 `fixed: true`，使用返回的 `permalink`（`GET /p/<token>`）：替换文件、换扩展名、本地文件改成外链后固定链接都不变，始终返回当前最新内容；取消固定或删除后失效。如果部署在反向代理后面，接口返回的 `url` / `permalink` 是相对路径，调用方拼上服务地址即可。
 
 ### 管理接口（仅后台会话 Cookie）
 

@@ -43,6 +43,14 @@ function checkLen(fields) {
   return null;
 }
 
+/** 解析布尔标记：兼容 JSON 的 true / false 与表单字符串 '1' / 'true' / 'on' */
+function boolFlag(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'boolean') return value;
+  const s = String(value).trim().toLowerCase();
+  return s === '1' || s === 'true' || s === 'on' || s === 'yes';
+}
+
 function parseId(raw) {
   if (!/^\d+$/.test(String(raw))) return null;
   const n = Number(raw);
@@ -356,6 +364,22 @@ function fileUrlFor(storedName) {
   return `/d/${storedName}`;
 }
 
+/** 生成固定链接凭证（32 位随机十六进制，不可枚举；与随机存储名同级强度） */
+function newFixedToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+/** 对外返回的文件记录：fixed 转布尔，并附带固定链接 permalink（未设置固定时为 null） */
+function fileView(row) {
+  if (!row) return row;
+  const fixed = !!row.fixed;
+  return {
+    ...row,
+    fixed,
+    permalink: fixed && row.fixed_token ? `/p/${row.fixed_token}` : null,
+  };
+}
+
 router.get('/files', requireAnyAuth, async (req, res) => {
   const { page, pageSize, offset } = pagination(req);
   const where = [];
@@ -364,15 +388,19 @@ router.get('/files', requireAnyAuth, async (req, res) => {
     where.push('source = ?');
     params.push(String(req.query.source));
   }
+  if (req.query.app_type) {
+    where.push('app_type = ?');
+    params.push(String(req.query.app_type));
+  }
   if (req.query.q) {
     const like = `%${String(req.query.q).replace(/[%_]/g, (m) => '\\' + m)}%`;
-    where.push("(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\')");
-    params.push(like, like, like);
+    where.push("(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\' OR app_type LIKE ? ESCAPE '\\')");
+    params.push(like, like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const totalRow = await get(`SELECT COUNT(*) AS c FROM files ${whereSql}`, params);
   const items = await all(`SELECT * FROM files ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`, [...params, pageSize, offset]);
-  ok(res, { items, total: Number(totalRow.c), page, pageSize });
+  ok(res, { items: items.map(fileView), total: Number(totalRow.c), page, pageSize });
 });
 
 /* 批量导出：把选中的文件打包成一个 zip 下载（外部链接不打包，写进「导出清单.txt」）
@@ -439,8 +467,9 @@ router.get('/files/export', requireAnyAuth, async (req, res) => {
       note = '外部链接，未打包，请使用下面的链接下载';
     }
     manifest.push(`#${r.id}  ${r.title}`);
-    manifest.push(`  来源：${r.source || '—'} | 大小：${formatBytes(r.size)} | 创建：${r.created_at}`);
+    manifest.push(`  来源：${r.source || '—'} | 应用类型：${r.app_type || '—'} | 大小：${formatBytes(r.size)} | 创建：${r.created_at}`);
     manifest.push(`  链接：${r.url}`);
+    if (r.fixed && r.fixed_token) manifest.push(`  固定链接：/p/${r.fixed_token}（替换文件后不变）`);
     manifest.push(`  状态：${note}`);
     manifest.push('');
   }
@@ -469,7 +498,7 @@ router.get('/files/:id', requireAnyAuth, async (req, res) => {
   if (!id) return fail(res, 400, 'ID 不合法');
   const row = await get('SELECT * FROM files WHERE id = ?', [id]);
   if (!row) return fail(res, 404, '文件不存在', 'NOT_FOUND');
-  ok(res, row);
+  ok(res, fileView(row));
 });
 
 /** 兼容：无文件时 multer 直接跳过；有文件时内容先放内存 */
@@ -483,6 +512,7 @@ router.post('/files', requireAnyAuth, maybeUpload, async (req, res) => {
   const body = req.body || {};
   let title = str(body.title).trim();
   let source = str(body.source).trim();
+  let appType = str(body.app_type).trim();
   let url = str(body.url).trim();
   let size = body.size !== undefined ? Number(body.size) : 0;
   let storedName = null;
@@ -500,19 +530,23 @@ router.post('/files', requireAnyAuth, maybeUpload, async (req, res) => {
   const lenErr = checkLen([
     ['标题（title）', title, 100],
     ['来源（source）', source, 100],
+    ['应用类型（app_type）', appType, 100],
     ['链接（url）', url, 1000],
   ]);
   if (lenErr) return fail(res, 400, lenErr);
 
   if (req.file) await saveStoredFile(storedName, req.file.buffer);
 
+  const fixed = boolFlag(body.fixed, false);
+  const fixedToken = fixed ? newFixedToken() : null;
+
   const t = now();
   const info = await run(
-    'INSERT INTO files (title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [title, source, Math.round(size), url, storedName, t, t]
+    'INSERT INTO files (title, source, app_type, size, url, stored_name, fixed, fixed_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [title, source, appType, Math.round(size), url, storedName, fixed ? 1 : 0, fixedToken, t, t]
   );
   const row = await get('SELECT * FROM files WHERE id = ?', [info.lastInsertRowid]);
-  ok(res, row, 201);
+  ok(res, fileView(row), 201);
 });
 
 async function updateFile(req, res) {
@@ -524,10 +558,24 @@ async function updateFile(req, res) {
 
   let title = body.title !== undefined ? str(body.title).trim() : existing.title;
   let source = body.source !== undefined ? str(body.source).trim() : existing.source;
+  let appType = body.app_type !== undefined ? str(body.app_type).trim() : existing.app_type;
   let url = body.url !== undefined ? str(body.url).trim() : existing.url;
   let size = body.size !== undefined && body.size !== '' ? Number(body.size) : existing.size;
   let storedName = existing.stored_name;
   let oldStored = null;
+
+  // 固定链接：开启时生成 token，关闭时作废旧 token；未传 fixed 时保持现状
+  let fixed = existing.fixed ? 1 : 0;
+  let fixedToken = existing.fixed_token || null;
+  if (body.fixed !== undefined) {
+    if (boolFlag(body.fixed, !!existing.fixed)) {
+      if (!fixed || !fixedToken) fixedToken = newFixedToken();
+      fixed = 1;
+    } else {
+      fixed = 0;
+      fixedToken = null;
+    }
+  }
 
   if (req.file) {
     oldStored = existing.stored_name;
@@ -547,23 +595,27 @@ async function updateFile(req, res) {
   const lenErr = checkLen([
     ['标题（title）', title, 100],
     ['来源（source）', source, 100],
+    ['应用类型（app_type）', appType, 100],
     ['链接（url）', url, 1000],
   ]);
   if (lenErr) return fail(res, 400, lenErr);
 
   if (req.file) await saveStoredFile(storedName, req.file.buffer);
 
-  await run('UPDATE files SET title = ?, source = ?, size = ?, url = ?, stored_name = ?, updated_at = ? WHERE id = ?', [
+  await run('UPDATE files SET title = ?, source = ?, app_type = ?, size = ?, url = ?, stored_name = ?, fixed = ?, fixed_token = ?, updated_at = ? WHERE id = ?', [
     title,
     source,
+    appType,
     Math.round(size),
     url,
     storedName,
+    fixed,
+    fixedToken,
     now(),
     id,
   ]);
   if (oldStored && oldStored !== storedName) await removeStoredFile(oldStored);
-  ok(res, await get('SELECT * FROM files WHERE id = ?', [id]));
+  ok(res, fileView(await get('SELECT * FROM files WHERE id = ?', [id])));
 }
 
 router.put('/files/:id', requireAnyAuth, maybeUpload, updateFile);
@@ -678,9 +730,10 @@ router.post('/restore', requireSession, (req, res, next) => {
         });
       }
       for (const r of files) {
+        const fixedToken = typeof r.fixed_token === 'string' && /^[a-f0-9]{32}$/.test(r.fixed_token) ? r.fixed_token : null;
         stmts.push({
-          sql: 'INSERT INTO files (id, title, source, size, url, stored_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          args: [r.id, r.title, r.source ?? '', r.size ?? 0, r.url, r.stored_name ?? null, r.created_at, r.updated_at],
+          sql: 'INSERT INTO files (id, title, source, app_type, size, url, stored_name, fixed, fixed_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [r.id, r.title, r.source ?? '', r.app_type ?? '', r.size ?? 0, r.url, r.stored_name ?? null, r.fixed && fixedToken ? 1 : 0, fixedToken, r.created_at, r.updated_at],
         });
       }
       await batch(stmts);

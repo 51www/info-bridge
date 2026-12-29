@@ -91,9 +91,12 @@ export const SCHEMA_STATEMENTS = [
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL,
     source      TEXT NOT NULL DEFAULT '',
+    app_type    TEXT NOT NULL DEFAULT '',
     size        INTEGER NOT NULL DEFAULT 0,
     url         TEXT NOT NULL,
     stored_name TEXT,
+    fixed       INTEGER NOT NULL DEFAULT 0,
+    fixed_token TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
   )`,
@@ -114,11 +117,18 @@ export const SCHEMA_STATEMENTS = [
 /** 初始化表结构 + 旧库迁移（服务启动时调用一次） */
 export async function initDb() {
   for (const sql of SCHEMA_STATEMENTS) await client.execute(sql);
-  // 旧库迁移：files 表补 source 列（来源）
+  // 旧库迁移：files 表补列（source 来源 / app_type 应用类型 / fixed 固定链接标记 / fixed_token 固定链接凭证）
   const cols = await all("SELECT name FROM pragma_table_info('files')");
-  if (!cols.some((c) => c.name === 'source')) {
-    await client.execute("ALTER TABLE files ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+  const missing = [
+    ['source', "ALTER TABLE files ADD COLUMN source TEXT NOT NULL DEFAULT ''"],
+    ['app_type', "ALTER TABLE files ADD COLUMN app_type TEXT NOT NULL DEFAULT ''"],
+    ['fixed', 'ALTER TABLE files ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0'],
+    ['fixed_token', 'ALTER TABLE files ADD COLUMN fixed_token TEXT'],
+  ];
+  for (const [name, sql] of missing) {
+    if (!cols.some((c) => c.name === name)) await client.execute(sql);
   }
+  await client.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_files_fixed_token ON files(fixed_token)');
 }
 
 /** 当前本地时间，格式 YYYY-MM-DD HH:mm:ss */

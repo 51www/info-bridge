@@ -44,9 +44,10 @@
   <div class="toolbar">
     <div class="search-box">
       <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
-      <input id="file-q" class="input search" type="search" placeholder="搜索标题 / 链接 / 来源" aria-label="搜索文件">
+      <input id="file-q" class="input search" type="search" placeholder="搜索标题 / 链接 / 来源 / 应用类型" aria-label="搜索文件">
     </div>
     <input id="file-source" class="input source" type="text" placeholder="来源（精确匹配）" aria-label="按来源筛选">
+    <input id="file-app-type" class="input app-type" type="text" placeholder="应用类型（精确匹配）" aria-label="按应用类型筛选">
     <button class="btn btn-ghost" id="file-reset" type="button">重置筛选</button>
     <span class="toolbar-spacer"></span>
     <button class="btn" id="btn-export-files" type="button" disabled title="勾选文件后，把它们打包成 zip 下载">
@@ -61,6 +62,7 @@
           <th class="col-check"><input type="checkbox" id="file-check-all" aria-label="全选当前页文件"></th>
           <th class="col-id">ID</th>
           <th class="col-source">来源</th>
+          <th class="col-app-type">应用类型</th>
           <th class="col-title">标题</th>
           <th class="col-size">大小</th>
           <th class="col-url">链接</th>
@@ -70,7 +72,7 @@
         </tr>
       </thead>
       <tbody id="file-tbody">
-        <tr><td colspan="9" class="empty">加载中…</td></tr>
+        <tr><td colspan="10" class="empty">加载中…</td></tr>
       </tbody>
     </table>
   </div>

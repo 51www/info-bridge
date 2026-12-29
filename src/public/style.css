@@ -476,7 +476,8 @@ code {
 
 .input.search { width: 264px; }
 .input.select { width: 126px; cursor: pointer; }
-.input.source { width: 168px; }
+.input.source { width: 148px; }
+.input.app-type { width: 168px; }
 
 .btn {
   display: inline-flex;
@@ -617,14 +618,15 @@ code {
 .table-messages .col-ops { width: 136px; }
 
 /* 列宽（文件表 8 列） */
-.table-files { min-width: 1136px; }
+.table-files { min-width: 1240px; }
 .table-files .col-id { width: 52px; }
 .table-files .col-source { width: 100px; }
+.table-files .col-app-type { width: 108px; }
 .table-files .col-title { width: 150px; }
 .table-files .col-size { width: 76px; }
 .table-files .col-url { width: auto; }
 .table-files .col-time { width: 148px; }
-.table-files .col-ops { width: 162px; }
+.table-files .col-ops { width: 214px; }
 
 /* 列宽（Key 表 7 列） */
 .table-keys .col-id { width: 56px; }
@@ -674,6 +676,10 @@ code {
 .badge-ignored { background: #f1f5f9; color: #64748b; }
 .badge-on { background: var(--success-soft); color: var(--success); }
 .badge-off { background: #f1f5f9; color: #64748b; }
+.badge-fixed { background: var(--primary-soft); color: var(--primary); flex-shrink: 0; }
+
+.link-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.link-cell a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 行内操作 */
 .ops { display: flex; gap: 2px; align-items: center; }
@@ -771,6 +777,8 @@ code {
 }
 .field > span { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .field > span .req { color: var(--danger); font-style: normal; }
+.field > .checkbox-line { align-items: center; gap: 8px; font-weight: 500; color: var(--text); cursor: pointer; }
+.checkbox-line input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer; }
 .field-hint { font-size: 12px; color: var(--text-3); font-weight: 400; }
 
 .field input[type="text"],
@@ -1074,7 +1082,7 @@ code {
   .toolbar { padding: 10px 12px; gap: 8px; }
   .search-box { flex: 1 1 100%; }
   .search-box .input.search { width: 100%; }
-  .input.select, .input.source { flex: 1 1 140px; width: auto; }
+  .input.select, .input.source, .input.app-type { flex: 1 1 140px; width: auto; }
   .form-grid { grid-template-columns: 1fr; }
   .card.form-card { padding: 18px 16px 20px; }
   .panel { max-width: 100%; }

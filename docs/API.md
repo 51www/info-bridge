@@ -59,7 +59,7 @@ curl "http://localhost:3000/api/messages?status=待处理&pageSize=10" \
 | **后台会话 Cookie** | 管理后台页面使用的全部接口 | 登录 `/login` 后的 `ib_session` Cookie（浏览器自动携带） |
 
 - 管理接口 `/api/account*`、`/api/apikeys*` **只接受后台会话 Cookie**，用 API Key 调用会返回 401。
-- 文件下载链接 `/d/<文件名>` **不需要任何凭证**（随机文件名即凭证）。
+- 文件下载链接 `/d/<文件名>` 与固定链接 `/p/<token>` **不需要任何凭证**（随机串即凭证）。
 - API Key 可在后台随时停用或删除，停用后立即失效（返回 401 `INVALID_API_KEY`）。
 - 每个 Key 会记录最近使用时间（后台列表可见），便于排查是谁在调用。
 
@@ -250,8 +250,11 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `id` | integer | 只读 | — | 自增主键 |
 | `title` | string | 上传时否 / 登记链接时**是** | ≤ 100 字 | 标题；上传时不传默认取原文件名 |
 | `source` | string | 否 | ≤ 100 字 | 来源，如 Agent 名称；默认空字符串 |
+| `app_type` | string | 否 | ≤ 100 字 | 应用类型，如 公众号 / 飞书 / 内部系统；默认空字符串 |
 | `size` | integer | 否 | — | 大小（字节）；上传时由服务端自动取，外部链接可传 0 或不传 |
-| `url` | string | 上传时自动生成 / 登记链接时**是** | ≤ 1000 字 | 链接；上传生成形如 `/d/<32位随机名>.<扩展名>`；外部链接由调用方传入 |
+| `url` | string | 上传时自动生成 / 登记链接时**是** | ≤ 1000 字 | 当前链接；上传生成形如 `/d/<32位随机名>.<扩展名>`，替换文件后会变化；外部链接由调用方传入 |
+| `fixed` | boolean | 否 | — | 是否设为固定链接，默认 `false`；创建、更新时均可传 |
+| `permalink` | string \| null | 只读 | — | 固定链接形如 `/p/<32位随机串>`；未设为固定时为 `null`。**固定链接在替换文件、改扩展名、本地文件换成外链后均保持不变** |
 | `created_at` | string | 只读 | — | 创建时间 |
 | `updated_at` | string | 只读 | — | 更新时间 |
 | `stored_name` | string \| null | 只读 | — | 本地存储文件名；外部链接为 `null` |
@@ -267,14 +270,16 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `DELETE` | `/api/files/:id` | 删除记录；若是上传的文件，同时删除本地文件 |
 | `GET` | `/api/files/export` | 批量导出：把选中的文件打包成 zip 下载（`ids` 逗号分隔） |
 | `GET` | `/d/:name`（非 `/api` 前缀） | 下载上传的文件，**无需凭证** |
+| `GET` | `/p/:token`（非 `/api` 前缀） | 通过固定链接下载当前最新内容（或跳转外部链接），**无需凭证** |
 
 列表查询参数：
 
 | 参数 | 说明 |
 | --- | --- |
 | `page` / `pageSize` | 同消息接口（默认 20，最大 500） |
-| `q` | 关键词，模糊匹配 `title` / `url` / `source` |
+| `q` | 关键词，模糊匹配 `title` / `url` / `source` / `app_type` |
 | `source` | 来源，**精确匹配** |
+| `app_type` | 应用类型，**精确匹配** |
 
 ### 4.3 上传文件（multipart/form-data）
 
@@ -285,13 +290,16 @@ curl -X DELETE http://localhost:3000/api/messages/1 -H "X-API-Key: ib_xxx"
 | `file` | **是** | 文件本体，单文件；大小上限默认 200MB（由服务端 `MAX_UPLOAD_MB` 配置） |
 | `title` | 否 | 标题，不传默认取上传的文件名（中文文件名会正确解码） |
 | `source` | 否 | 来源 |
+| `app_type` | 否 | 应用类型（最多 100 字） |
+| `fixed` | 否 | 传 `1` / `true` 时直接设为固定链接 |
 
 ```bash
 curl -X POST http://localhost:3000/api/files \
   -H "X-API-Key: ib_xxx" \
   -F "file=@./report.pdf" \
   -F "title=周报" \
-  -F "source=周报Agent"
+  -F "source=周报Agent" \
+  -F "app_type=公众号"
 ```
 
 ```json
@@ -301,9 +309,12 @@ curl -X POST http://localhost:3000/api/files \
     "id": 1,
     "title": "周报",
     "source": "周报Agent",
+    "app_type": "公众号",
     "size": 48213,
     "url": "/d/564fb775cb8a70f9d66b10a89f9060b4.pdf",
     "stored_name": "564fb775cb8a70f9d66b10a89f9060b4.pdf",
+    "fixed": false,
+    "permalink": null,
     "created_at": "2026-12-26 20:14:08",
     "updated_at": "2026-12-26 20:14:08"
   }
@@ -318,7 +329,7 @@ curl -X POST http://localhost:3000/api/files \
 ```bash
 curl -X POST http://localhost:3000/api/files \
   -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
-  -d '{"title":"外部素材包","source":"素材Agent","url":"https://example.com/a.zip","size":1048576}'
+  -d '{"title":"外部素材包","source":"素材Agent","app_type":"飞书","url":"https://example.com/a.zip","size":1048576}'
 ```
 
 ```json
@@ -328,16 +339,19 @@ curl -X POST http://localhost:3000/api/files \
     "id": 2,
     "title": "外部素材包",
     "source": "素材Agent",
+    "app_type": "飞书",
     "size": 1048576,
     "url": "https://example.com/a.zip",
     "stored_name": null,
+    "fixed": false,
+    "permalink": null,
     "created_at": "2026-12-26 20:22:30",
     "updated_at": "2026-12-26 20:22:30"
   }
 }
 ```
 
-必填：`title`、`url`；可选：`source`、`size`。
+必填：`title`、`url`；可选：`source`、`app_type`、`size`、`fixed`（JSON 布尔值 `true` 表示直接设为固定链接）。
 
 ### 4.5 更新与替换文件
 
@@ -346,7 +360,21 @@ curl -X POST http://localhost:3000/api/files \
 ```bash
 curl -X PATCH http://localhost:3000/api/files/1 \
   -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
-  -d '{"title":"周报-终版","source":"周报Agent"}'
+  -d '{"title":"周报-终版","source":"周报Agent","app_type":"公众号"}'
+```
+
+**设为 / 取消固定链接（JSON，可单独调用）**
+
+```bash
+# 设为固定链接：生成固定的 permalink（如 /p/3f9a...）
+curl -X PATCH http://localhost:3000/api/files/1 \
+  -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
+  -d '{"fixed":true}'
+
+# 取消固定：token 立即作废，原 /p/<token> 返回 404；之后重新设为固定会生成新链接
+curl -X PATCH http://localhost:3000/api/files/1 \
+  -H "X-API-Key: ib_xxx" -H "Content-Type: application/json" \
+  -d '{"fixed":false}'
 ```
 
 **替换文件本体（multipart，传 `file` 即可）**
@@ -359,10 +387,10 @@ curl -X PUT http://localhost:3000/api/files/1 \
 
 替换规则：
 
-- `id`、`created_at` 不变；未传的 `title`、`source` 保留原值（不会覆盖）。
+- `id`、`created_at` 不变；未传的 `title`、`source`、`app_type` 保留原值（不会覆盖）。
 - `url` 和 `size` 由服务端按新文件自动更新；传入的 `url` 会被忽略。
-- **旧文件本体立即删除，旧下载链接立即失效（404）**。已经发出去的旧链接需要重新下发。
-- 传了 `file` 又想同时改标题/来源，可一起带 `-F "title=..." -F "source=..."`。
+- **未设为固定的文件**：旧文件本体立即删除，旧 `/d/<文件名>` 链接立即失效（404），已发出的旧链接需要重新下发。
+- **已设为固定的文件**：`permalink`（`/p/<token>`）保持不变，访问它始终返回最新文件内容；旧的 `/d/<文件名>` 仍然失效，请对外使用 `permalink`。
 
 **把上传文件换成外部链接（JSON 改 `url`）**
 
@@ -374,22 +402,36 @@ curl -X PATCH http://localhost:3000/api/files/1 \
 
 - 记录里的 `url` 会改成传入的新链接（≤1000 字），记录变为外部文件（`stored_name` 变 `null`）。
 - **服务器上的本地文件本体同时删除**，旧 `/d/<文件名>` 链接立即失效；之后下载走新链接。
+- 若该记录已设为固定，`permalink` 不变：访问 `/p/<token>` 会 `302` 跳转到新的外部 `url`。
 
-### 4.6 下载文件
+### 4.6 固定链接（永久链接）
+
+给文件记录设置 `fixed: true` 后生成 `permalink`：`/p/<32位随机十六进制>`。
+
+- **链接不变**：之后替换文件本体（即使扩展名变了）、把本地文件改成外部链接、或把外部链接替换成本地文件，`permalink` 始终不变，访问它总是拿到记录当前的内容。
+- **本地文件**：直接返回当前文件本体（`Content-Type` 按当前扩展名识别）。
+- **外部链接**：返回 `302` 跳转到当前的 `url`。
+- **不缓存**：响应带 `Cache-Control: no-store`，确保立即看到更新后的内容。
+- **失效条件**：取消固定（`fixed: false`）、删除记录后立即 `404`；重新设为固定会生成新的 `token`，旧固定链接不会恢复。
+- **权限**：无需 `X-API-Key`，token 本身就是凭证（与 `/d/` 同为 32 位随机串，不可枚举）。
+
+### 4.7 下载文件
 
 ```
 GET /d/<文件名>
+GET /p/<token>        # 固定链接
 ```
 
-- 无需 `X-API-Key`，链接本身就是凭证（文件名为 32 位随机十六进制 + 扩展名，不可枚举）。
+- 无需 `X-API-Key`，链接本身就是凭证（`/d/` 为 32 位随机十六进制 + 扩展名，`/p/` 为 32 位随机十六进制，均不可枚举）。
 - 文件名格式不合法或文件已被删除/替换时返回 `404`，响应体为纯文本 `文件不存在`。
-- 响应为文件原始内容（`Content-Type` 按扩展名识别，浏览器会直接预览或下载）。
+- `/d/` 响应为文件原始内容（`Content-Type` 按扩展名识别，浏览器会直接预览或下载）；`/p/` 返回当前最新内容，外链则 `302` 跳转。
 
 ```bash
 curl -O http://localhost:3000/d/564fb775cb8a70f9d66b10a89f9060b4.pdf
+curl -O http://localhost:3000/p/3f9a2c7d5e1b4a6c8d0f2e4a6c8e0f2a
 ```
 
-### 4.7 删除文件
+### 4.8 删除文件
 
 ```bash
 curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
@@ -397,11 +439,11 @@ curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
 ```
 
 - 上传的文件会同时删除服务器上的文件本体；外部链接只删记录。
-- 删除后通过该 `id` 查询或下载返回 `404 NOT_FOUND`。
+- 删除后通过该 `id` 查询、`/d/` 下载或固定链接 `/p/` 下载均返回 `404`。
 
 ---
 
-### 4.8 批量导出（zip）
+### 4.9 批量导出（zip）
 
 `GET /api/files/export?ids=1,2,3`（后台会话或 API Key 均可）
 
@@ -409,7 +451,7 @@ curl -X DELETE http://localhost:3000/api/files/1 -H "X-API-Key: ib_xxx"
 
 - **已上传的文件**：把文件本体放进 zip，命名为 `<ID>-<标题><扩展名>`（标题里的 `/ \ : * ? " < > |` 会替换成 `_`，重名自动加序号）
 - **外部链接**：不打包，写进 zip 里的 `导出清单.txt`
-- zip 里始终带一份 `导出清单.txt`：每条记录的 ID、标题、来源、大小、创建时间、链接和打包状态
+- zip 里始终带一份 `导出清单.txt`：每条记录的 ID、标题、来源、应用类型、大小、创建时间、链接（已设为固定的会另列固定链接）和打包状态
 
 | 参数 | 说明 |
 | --- | --- |
@@ -536,13 +578,14 @@ export const ib = {
     form.append('file', file); // Node 18+ 的 File / Blob，或浏览器 input.files[0]
     if (meta.title) form.append('title', meta.title);
     if (meta.source) form.append('source', meta.source);
+    if (meta.app_type) form.append('app_type', meta.app_type);
     return request('POST', '/api/files', { form });
   },
   registerLink: (info) => request('POST', '/api/files', { json: info }),
   listFiles: (query) => request('GET', '/api/files', { query }),
   updateFile: (id, patch) => request('PATCH', `/api/files/${id}`, { json: patch }),
   deleteFile: (id) => request('DELETE', `/api/files/${id}`),
-  downloadUrl: (file) => new URL(file.url, BASE).href,
+  downloadUrl: (file) => new URL(file.permalink || file.url, BASE).href,
 
   // 统计
   stats: () => request('GET', '/api/stats'),
@@ -624,8 +667,11 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 | 登记链接 | `curl -X POST $BASE/api/files -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"title":"标题","url":"https://..."}'` |
 | 文件列表 | `curl "$BASE/api/files?source=来源" -H "X-API-Key: $KEY"` |
 | 替换文件 | `curl -X PUT $BASE/api/files/1 -H "X-API-Key: $KEY" -F "file=@./new.pdf"` |
+| 设为固定链接 | `curl -X PATCH $BASE/api/files/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"fixed":true}'` |
+| 取消固定链接 | `curl -X PATCH $BASE/api/files/1 -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"fixed":false}'` |
 | 删文件 | `curl -X DELETE $BASE/api/files/1 -H "X-API-Key: $KEY"` |
 | 下载文件 | `curl -O $BASE/d/<文件名>`（无需 Key） |
+| 固定链接下载 | `curl -O $BASE/p/<token>`（无需 Key，始终为最新内容） |
 | 统计 | `curl $BASE/api/stats -H "X-API-Key: $KEY"` |
 
 ---
@@ -638,7 +684,7 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 | --- | --- | --- |
 | 消息 | `source` / `title` / `status` / `note` | 100 字符 |
 | 消息 | `content` | 1MB（1,048,576 字符） |
-| 文件 | `title` / `source` | 100 字符 |
+| 文件 | `title` / `source` / `app_type` | 100 字符 |
 | 文件 | `url` | 1000 字符 |
 | 文件 | `size` | 非负整数（字节），非法值按 0 处理 |
 | 通用 | JSON 请求体 | 2MB |
@@ -658,19 +704,20 @@ link = check(requests.post(f"{BASE}/api/files", headers=HEADERS, json={
 | 413 | `PAYLOAD_TOO_LARGE` | JSON 请求体超过 2MB | `请求体过大` |
 | 500 | `INTERNAL_ERROR` | 服务端异常 | `服务器内部错误` |
 
-下载接口 `/d/:name` 失败时返回纯文本 `404`（不是 JSON）。
+下载接口 `/d/:name`、`/p/:token` 失败时返回纯文本 `404`（不是 JSON）。
 
 ### 8.3 注意事项
 
 - **API Key 是长期凭证**：不要写进前端页面、代码仓库或聊天记录；按 Agent 分开发放，泄露后到后台「停用」或「删除」即可立即失效。
-- **下载链接即凭证**：`/d/...` 链接不需要 Key，拿到链接即可下载，转发时注意范围；文件被替换或删除后旧链接立即 404。
-- **`url` 是相对路径**：上传接口返回的 `/d/...` 需拼接服务地址后才能被外部直接访问；若服务部署在反向代理/域名下，请按对外地址拼接。
+- **下载链接即凭证**：`/d/...`、`/p/...` 链接不需要 Key，拿到链接即可下载，转发时注意范围；`/d/` 在文件被替换或删除后立即 404，`/p/` 在取消固定或删除记录后立即 404。
+- **固定链接是长期凭证**：`permalink` 长期有效且内容会随文件更新变化，适合发给下游长期引用；如需停止使用，取消固定或删除记录即可。
+- **`url` 是相对路径**：上传接口返回的 `/d/...`、固定链接 `/p/...` 需拼接服务地址后才能被外部直接访问；若服务部署在反向代理/域名下，请按对外地址拼接。
 - **更新是部分更新**：`PATCH` 只改传入的字段；传空字符串 `""` 表示把该字段清空（`title` 不允许清空）。
-- **上传文件替换会删旧文件**：确认新文件无误再替换；如需保留旧链接，请新建一条文件记录而不是替换。
+- **上传文件替换会删旧文件**：确认新文件无误再替换；如需保留旧链接，请先设为固定链接并使用 `permalink`，或新建一条文件记录而不是替换。
 - **接口无速率限制**：批量写入请自行控制并发；列表分页建议 `pageSize` 不超过 100，避免单次响应过大。
 - **状态值自由文本**：`status` 不限枚举，后台筛选下拉只内置 4 个常用值；自定义状态在列表页会以默认灰色徽章显示，按 `status` 参数仍可精确筛选。
 - **时区**：`created_at` / `updated_at` 为服务器本地时间（默认 Asia/Shanghai），非 UTC。
 
 ---
 
-*文档最后更新：2026-12-26*
+*文档最后更新：2026-12-29*
